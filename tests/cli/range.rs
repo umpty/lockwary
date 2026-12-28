@@ -173,11 +173,14 @@ fn finds_lock_files_at_every_depth_and_can_be_limited() {
     ]);
     assert_eq!(json_of(&out)["findings"].as_array().map(Vec::len), Some(1));
     let out = repo.run(&["--file", "nowhere/package-lock.json", "HEAD~1..HEAD"]);
+    assert_eq!(out.code, 3, "{}", out.out);
     assert!(
-        out.out.contains("no such lock file on either side"),
+        out.err.contains("is no lock file on either side"),
         "{}",
-        out.out
+        out.err
     );
+    let out = repo.run(&["--file", "./web/app/package-lock.json", "HEAD~1..HEAD"]);
+    assert_eq!(out.code, 1, "{}", out.out);
 }
 
 #[test]
@@ -258,11 +261,11 @@ fn many_packages_that_move_together_are_reported_once() {
     assert_eq!(out.out.matches("  LOOK ").count(), 1, "{}", out.out);
     let (repo, base, head) = pair(
         "package-lock.json",
-        &many("registry.npmjs.org", 3),
-        &many("mirror.test", 3),
+        &many("registry.npmjs.org", 2),
+        &many("mirror.test", 2),
     );
     let out = repo.run(&[&format!("{base}..{head}")]);
     assert_eq!(out.code, 1);
-    assert_eq!(out.out.matches("  STRONG ").count(), 3, "{}", out.out);
+    assert_eq!(out.out.matches("  STRONG ").count(), 2, "{}", out.out);
     let _ = hex('a', 1);
 }

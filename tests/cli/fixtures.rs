@@ -188,10 +188,13 @@ snapshots:
             "STRONG",
         ),
         tamper(
-            "a second document",
-            "snapshots:",
-            "---\nlockfileVersion: '9.0'\n---\nsnapshots:",
-            "ambiguous",
+            "a second document with another checksum",
+            "  left-helper@1.4.2: {}\n",
+            format!(
+                "  left-helper@1.4.2: {{}}\n---\nlockfileVersion: '9.0'\npackages:\n  left-helper@1.4.2:\n    resolution: {{integrity: {}}}\n",
+                sri('C')
+            ),
+            "checksum-changed",
             "STRONG",
         ),
         tamper(

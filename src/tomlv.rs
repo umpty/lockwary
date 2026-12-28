@@ -16,11 +16,35 @@ pub(crate) fn parse(text: &str) -> Result<Tree, Unreadable> {
         let line = error.span().map_or(0, |span| line_at(span.start));
         Unreadable::broken("not valid TOML", line)
     })?;
+    if count_values(table.get_ref()) > crate::json::MAX_VALUES {
+        return Err(Unreadable::limit("more than 3 million values"));
+    }
     let root = convert_table(table.get_ref(), table.span().start, &line_at);
     Ok(Tree {
         root,
+        documents: Vec::new(),
         oddities: Vec::<Oddity>::new(),
     })
+}
+
+fn count_values(table: &DeTable<'_>) -> usize {
+    let mut count = 0;
+    let mut work: Vec<&DeValue<'_>> = Vec::new();
+    for (_, value) in table {
+        work.push(value.get_ref());
+    }
+    while let Some(value) = work.pop() {
+        count += 1;
+        if count > crate::json::MAX_VALUES {
+            break;
+        }
+        match value {
+            DeValue::Array(items) => work.extend(items.iter().map(Spanned::get_ref)),
+            DeValue::Table(table) => work.extend(table.iter().map(|(_, value)| value.get_ref())),
+            _ => {}
+        }
+    }
+    count
 }
 
 fn convert_table(table: &DeTable<'_>, start: usize, line_at: &dyn Fn(usize) -> u32) -> Value {

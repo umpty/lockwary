@@ -18,14 +18,16 @@ Exit codes:
   2  wrong usage
   3  a lock file could not be read: a merge conflict, a syntax error, not UTF-8
   4  a lock file format or version this program does not know
-  5  a lock file is over a limit: 64 MiB (32 MiB for TOML), 100 levels deep,
-     4 million values, 64 fields in a yarn entry
-  A file that was not read or not understood always wins over findings.
+  5  a lock file is over a limit: 64 MiB (12 MiB for TOML), 100 levels deep,
+     3 million values, 64 fields in a yarn entry
+  6  nothing found, but a lock file was read only in part: an entry, a doubled
+     key, a further document or an anchor that this program could not take in
+  A file that was not read or not understood (3, 4, 5) wins over findings.
 
 Reads only: the one program it starts is git, to list and show files.
 
 Examples:
-  lockwary origin/main..HEAD
+  lockwary origin/main...HEAD
   lockwary --old base/package-lock.json --new package-lock.json --json";
 
 #[derive(Parser, Debug)]
@@ -181,11 +183,14 @@ fn exit_code(report: &Report, fail_on: FailOn) -> u8 {
         5
     } else if report.broken() {
         3
+    } else if report.count(Severity::Strong) > 0
+        || (fail_on == FailOn::Look && report.count(Severity::Look) > 0)
+    {
+        1
+    } else if report.partial() {
+        6
     } else {
-        u8::from(
-            report.count(Severity::Strong) > 0
-                || (fail_on == FailOn::Look && report.count(Severity::Look) > 0),
-        )
+        0
     }
 }
 

@@ -313,7 +313,8 @@ fn a_git_commit_that_may_move_is_a_look_and_an_unknown_algorithm_is_said() {
 
     let old = lock
         .text
-        .replace(&sri('A'), "sha1-qvuzBu5N6Ba3sUQhkgMJWWvFqBY=");
+        .replace(&sri('A'), "sha1-qvuzBu5N6Ba3sUQhkgMJWWvFqBY=")
+        .replace(&sri('B'), "sha1-aaaaaaaaaaaaaaaaaaaaaaaaaaa=");
     let repo = Repo::new();
     repo.write(lock.name, &old);
     repo.commit("base");
@@ -323,7 +324,7 @@ fn a_git_commit_that_may_move_is_a_look_and_an_unknown_algorithm_is_said() {
     assert_eq!(out.code, 0, "{}", out.out);
     assert!(
         out.out
-            .contains("1 checksums not compared, the algorithm changed from sha1 to sha512"),
+            .contains("2 checksums not compared, the algorithm changed from sha1 to sha512"),
         "{}",
         out.out
     );

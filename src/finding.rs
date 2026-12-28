@@ -35,9 +35,11 @@ pub(crate) enum Check {
     PatchChanged,
     SettingChanged,
     AcceptChanged,
+    Dependencies,
+    Downgrade,
 }
 
-pub(crate) const CHECKS: [Check; 18] = [
+pub(crate) const CHECKS: [Check; 20] = [
     Check::ChecksumChanged,
     Check::ChecksumRemoved,
     Check::SourceMoved,
@@ -56,6 +58,8 @@ pub(crate) const CHECKS: [Check; 18] = [
     Check::PatchChanged,
     Check::SettingChanged,
     Check::AcceptChanged,
+    Check::Dependencies,
+    Check::Downgrade,
 ];
 
 impl Check {
@@ -79,6 +83,8 @@ impl Check {
             Check::PatchChanged => "patch-changed",
             Check::SettingChanged => "setting-changed",
             Check::AcceptChanged => "accept-changed",
+            Check::Dependencies => "dependencies-changed",
+            Check::Downgrade => "downgrade",
         }
     }
 
@@ -106,6 +112,8 @@ impl Check {
             Check::PatchChanged => "A patch changes what is installed",
             Check::SettingChanged => "A setting changes what is installed",
             Check::AcceptChanged => "The list of accepted findings changed",
+            Check::Dependencies => "Same version, and now it needs a new package",
+            Check::Downgrade => "An older version than any before",
         }
     }
 
@@ -124,7 +132,11 @@ impl Check {
             Check::InstallScript | Check::Plugin | Check::PatchChanged | Check::SettingChanged => {
                 "CWE-506"
             }
-            Check::FileAdded | Check::Unneeded | Check::AcceptChanged => "CWE-1357",
+            Check::FileAdded
+            | Check::Unneeded
+            | Check::AcceptChanged
+            | Check::Dependencies
+            | Check::Downgrade => "CWE-1357",
             Check::Ambiguous => "CWE-436",
         }
     }
@@ -152,6 +164,12 @@ impl Check {
                 "Read the patch or setting in the manifest"
             }
             Check::AcceptChanged => "Compare the accept file on the base with the one on the head",
+            Check::Dependencies => {
+                "Read the dependencies of the package in the registry, they cannot change for one version"
+            }
+            Check::Downgrade => {
+                "Look for the reason in the manifest and in the history of the package"
+            }
         }
     }
 }

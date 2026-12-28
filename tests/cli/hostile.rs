@@ -201,7 +201,20 @@ fn a_doubled_key_that_was_there_before_is_not_new() {
         "\"version\": \"1.4.2\",\n      \"version\": \"1.4.2\",",
     );
     let (out, _) = judged(lock.name, &text, &text.replace("1.4.2", "1.4.3"));
-    assert!(!out.out.contains("twice"), "{}", out.out);
+    assert!(!out.out.contains("twice appears"), "{}", out.out);
+    assert_eq!(out.code, 6, "{}", out.out);
+    assert!(
+        out.out
+            .contains("NOT FULLY READ  base: key \"version\" twice"),
+        "{}",
+        out.out
+    );
+    assert!(
+        out.out
+            .contains("NOT FULLY READ  head: key \"version\" twice"),
+        "{}",
+        out.out
+    );
 }
 
 #[test]

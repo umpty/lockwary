@@ -2,7 +2,7 @@ use crate::error::Unreadable;
 use crate::value::{Map, Oddity, Tree, Value};
 
 const MAX_DEPTH: usize = 100;
-pub(crate) const MAX_VALUES: usize = 4_000_000;
+pub(crate) const MAX_VALUES: usize = 3_000_000;
 
 pub(crate) fn parse(text: &str) -> Result<Tree, Unreadable> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -21,6 +21,7 @@ pub(crate) fn parse(text: &str) -> Result<Tree, Unreadable> {
     }
     Ok(Tree {
         root,
+        documents: Vec::new(),
         oddities: parser.oddities,
     })
 }
@@ -68,7 +69,7 @@ impl Parser<'_> {
         }
         self.values += 1;
         if self.values > MAX_VALUES {
-            return Err(Unreadable::limit("more than 4 million values"));
+            return Err(Unreadable::limit("more than 3 million values"));
         }
         match self.peek() {
             Some(b'{') => self.object(depth),

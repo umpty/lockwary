@@ -35,12 +35,28 @@ for path in sorted(glob.glob(os.path.join(directory, "*.commits"))):
         rows.append({"repo": name, "lock": lock, "older": older, "newer": newer, "exit": run.returncode, "document": document})
 with open(result, "w") as out:
     json.dump(rows, out)
-by_exit = collections.Counter(row["exit"] for row in rows)
-by_format = collections.Counter((row["lock"].rsplit("/", 1)[-1], row["exit"]) for row in rows)
-print("pairs", len(rows), "exit codes", dict(by_exit))
+def sort(row):
+    code = row["exit"]
+    if code == 0:
+        return "read in full, nothing that an update cannot explain"
+    if code == 1:
+        return "STRONG"
+    return "not read in full (exit %d)" % code
+
+
+counts = collections.Counter(sort(row) for row in rows)
+print("pairs", len(rows), "in", len({row["repo"] for row in rows}), "repositories")
+for kind, count in sorted(counts.items()):
+    print(" ", count, kind)
+by_format = collections.Counter((row["lock"].rsplit("/", 1)[-1], sort(row)) for row in rows)
 for key, count in sorted(by_format.items()):
-    print(" ", key, count)
+    print("   ", key[0], count, key[1])
+print("ordinary changes of packages", sum(row["document"].get("ordinary_changes", 0) for row in rows))
+print("pairs with a LOOK", sum(1 for row in rows if any(f["severity"] == "LOOK" for f in row["document"].get("findings", []))))
 for row in rows:
     for finding in row["document"].get("findings", []):
         if finding["severity"] == "STRONG" and not finding["accepted"]:
             print("STRONG", row["repo"], row["newer"][:10], finding["file"], finding["package"], finding["version"], finding["message"])
+    for file in row["document"].get("files", []):
+        for item in file.get("not_fully_read", [])[:1] + [error["why"] for error in file.get("errors", [])][:1]:
+            print("UNREAD", row["repo"], row["newer"][:10], file["path"], item)

@@ -27,6 +27,7 @@ pub(crate) enum Side {
     Git {
         root: PathBuf,
         files: BTreeMap<String, String>,
+        links: std::collections::BTreeSet<String>,
     },
     Dir {
         root: PathBuf,
@@ -146,6 +147,7 @@ impl Side {
             MAX_LISTING,
         )?;
         let mut files = BTreeMap::new();
+        let mut links = std::collections::BTreeSet::new();
         for record in out
             .split(|byte| *byte == 0)
             .filter(|record| !record.is_empty())
@@ -164,7 +166,9 @@ impl Side {
                 continue;
             }
             match (mode, kind, object) {
-                (Some("120000"), _, _) => listing.skipped.push(format!("{path}: a symbolic link")),
+                (Some("120000"), _, _) => {
+                    links.insert(path.to_owned());
+                }
                 (Some(_), Some("blob"), Some(object)) => {
                     files.insert(path.to_owned(), object.to_owned());
                 }
@@ -172,6 +176,7 @@ impl Side {
             }
         }
         Ok(Side::Git {
+            links,
             root: root.to_owned(),
             files,
         })
@@ -221,10 +226,24 @@ impl Side {
         }
     }
 
+    /// Files with this name below a directory, for workspaces.
+    pub(crate) fn named_below(&self, directory: &str, name: &str) -> Vec<String> {
+        let wanted = |path: &&String| {
+            let inside = directory.is_empty() || path.starts_with(&format!("{directory}/"));
+            inside && path.rsplit('/').next() == Some(name)
+        };
+        match self {
+            Side::Git { files, .. } => files.keys().filter(wanted).cloned().collect(),
+            Side::Dir { files, .. } => files.iter().filter(wanted).cloned().collect(),
+            Side::One { .. } => Vec::new(),
+        }
+    }
+
     pub(crate) fn lock_files(&self) -> Vec<String> {
         match self {
-            Side::Git { files, .. } => files
+            Side::Git { files, links, .. } => files
                 .keys()
+                .chain(links)
                 .filter(|path| is_lock_file_name(path))
                 .cloned()
                 .collect(),
@@ -248,7 +267,12 @@ impl Side {
 
     pub(crate) fn read(&self, path: &str) -> Fetch {
         match self {
-            Side::Git { root, files } => {
+            Side::Git { root, files, links } => {
+                if links.contains(path) {
+                    return Fetch::Failed(format!(
+                        "{path} is a symbolic link, which is not followed"
+                    ));
+                }
                 let Some(object) = files.get(path) else {
                     return Fetch::Missing;
                 };

@@ -20,5 +20,12 @@ while read -r commit; do
   for manifest in package.json composer.json pyproject.toml Cargo.toml; do
     git cat-file -e "$commit:$manifest" 2>/dev/null
   done
+  case "$lock" in
+    Cargo.lock)
+      git ls-tree -r --name-only "$commit" | grep -E '(^|/)Cargo\.toml$' | while read -r member; do
+        git cat-file -e "$commit:$member" 2>/dev/null
+      done
+      ;;
+  esac
 done < "$directory/$name.commits"
 echo "$repo: $(wc -l < "$directory/$name.commits") commits"

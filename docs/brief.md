@@ -40,8 +40,8 @@ Rust: one binary that any pipeline can fetch, a parser of untrusted input, and n
 
 - `lockwary [RANGE]` judges every lock file that changed between two states: `A..B`, `A...B`, `A` and the working tree, or the working tree and `HEAD`.
 - `lockwary --old FILE --new FILE` judges two files without git.
-- Formats: `package-lock.json` and `npm-shrinkwrap.json` (versions 1 to 3), `pnpm-lock.yaml` (9), `yarn.lock` (1, and the version 8 and 10 of the later ones), `composer.lock`, `poetry.lock` (1 and 2), `uv.lock` (1), `pylock.toml` (1), `Cargo.lock` (2 to 4).
-- Findings: STRONG when the change cannot be explained by an ordinary update, LOOK when it is worth a second look. Exit 1 on STRONG.
+- Formats: `package-lock.json` and `npm-shrinkwrap.json` (versions 1 to 3), `pnpm-lock.yaml` (9, every document), `yarn.lock` (1, and `__metadata` 8, 9 and 10 of the later ones), `composer.lock`, `poetry.lock` (1 and 2), `uv.lock` (1), `pylock.toml` (1), `Cargo.lock` (2 to 4).
+- Findings: STRONG when the change cannot be explained by an ordinary update, LOOK when it is worth a second look. Exit 1 on STRONG. Green, exit 0, means that every lock file that changed was read in full and understood.
 - What the manifest beside the lock file asks for: a changed source is explained when the manifest changed what it asks for.
 - Accepted findings in `.lockwary.toml`, each with a reason and an end date, read from the base only.
 - Text, JSON, SARIF 2.1.0 and a Markdown comment for a pull request.
@@ -52,7 +52,7 @@ Rust: one binary that any pipeline can fetch, a parser of untrusted input, and n
 - Reading the contents of packages, installing, running a package manager, fetching anything from the network.
 - Fixing or rewriting a lock file.
 - Judging a lock file without an earlier state to compare to: a new lock file is said to be new, and nothing more.
-- Bun, Deno, Pipenv, pdm, Gradle, Go, Swift and the rest: a format it does not know is said, with its own exit code.
+- Go, Bundler, Bun, Deno, Pipenv, pdm, Gradle, NuGet, Swift, Dart, Yarn 2 and 3, pnpm 6 to 8: not supported in v0.1.0. A change in a lock file of those is named in the report and gives exit code 4, never green.
 
 ## Updates
 
@@ -72,7 +72,7 @@ On an Apple M4 Max, measured with the machine quiet, by `cargo bench`.
 
 | Input | Defended against |
 |---|---|
-| Lock files and manifests (from git, the working tree or `--old` and `--new`) | Untrusted. Read as text with limits of 64 MiB (32 MiB for TOML), a depth of 100 and 4 million values, each with exit 5 and a message. No recursion past the depth. A merge conflict, a zero byte, bytes that are no UTF-8 and syntax errors give exit 3 (a limit exit 5) and are never "nothing found". A format or version that is not known gives exit 4. No evaluation: anchors, aliases, tags and further YAML documents are not expanded but are findings, as are doubled keys in JSON, YAML and Yarn, because a package manager takes one value and this tool must not take the other. Doubled keys in TOML are refused by the parser |
+| Lock files and manifests (from git, the working tree or `--old` and `--new`) | Untrusted. Read as text with limits of 64 MiB (12 MiB for TOML), a depth of 100 and 3 million values, each with exit 5 and a message. No recursion past the depth. A merge conflict, a zero byte, bytes that are no UTF-8 and syntax errors give exit 3 (a limit exit 5) and are never "nothing found". A format or version that is not known gives exit 4. No evaluation: anchors, aliases and tags are not expanded, a doubled key keeps the last value. Each of them, on either side, makes the answer "read in part" (exit 6), and a new one is a STRONG finding, because a package manager takes one value and this tool must not take the other. Further YAML documents of a pnpm file are read, as pnpm 12 writes the project in the second. Entries that are not understood are counted and say the same. Lists of oddities stop at a hundred. Doubled keys in TOML are refused by the parser |
 | Addresses inside lock files | Split the way a browser does: a login in front of the host (`https://registry.npmjs.org@evil.test/`) and a backslash do not make the host. Compared by host, or for a forge by repository. A login, a token in a query and a control character never reach the output: all text passes one function that masks logins, writes control and invisible characters out, and cuts long text with a count |
 | Revisions in the arguments | Resolved to a commit id with `rev-parse --end-of-options`, never passed to git as an option. A revision that starts with a dash is refused |
 | git | The only program that is started: `rev-parse`, `merge-base`, `ls-tree`, `ls-files` and `show`, with fixed arguments, `GIT_NO_LAZY_FETCH` and `GIT_TERMINAL_PROMPT=0`, no pager, a time limit of two minutes and a limit on what it may print. No package manager, no hook, no configuration of the judged branch |
@@ -91,7 +91,7 @@ Out of scope: a lock file that lies about itself in ways the manager would also 
 
 ## Deviations
 
-- **Exit codes 3, 4 and 5.** The blueprint has 0, 1 and 3. A damaged file (3), a format it does not know (4) and a file over a limit (5) are different faults for a pipeline. Any of them wins over findings.
+- **Exit codes 3 to 6.** The blueprint has 0, 1 and 3. A damaged file (3), a format it does not know (4), a file over a limit (5) and a file read in part (6) are different faults for a pipeline. 3, 4 and 5 win over findings, a finding wins over 6.
 - **More than `git show`.** Listing the lock files needs `ls-tree` or `ls-files`, a range with three dots needs `merge-base`, and revisions are checked with `rev-parse`. All of them only read.
 - **`--json` is one document**, not one object per line: a run is one verdict.
 
@@ -99,7 +99,7 @@ Out of scope: a lock file that lies about itself in ways the manager would also 
 
 - Each format and each kind of change in the table of tampered files is found, and an ordinary update of every format gives nothing. (`tests/cli/formats.rs`, `tests/cli/ordinary.rs`)
 - Over the real updates of 45 public repositories no ordinary update gives STRONG. (`corpus/run.py`)
-- Every damaged and every unknown file gives exit 3 or 4 on either side. (`tests/cli/hostile.rs`)
+- Every damaged, unknown, over-limit and half-read file gives exit 3, 4, 5 or 6 on either side. (`tests/cli/hostile.rs`, `tests/cli/repairs.rs`)
 - No login, token or control character reaches any output. (`tests/cli/hostile.rs`)
 - A change that accepts its own finding is not believed. (`tests/cli/accept.rs`)
 - Every option, exit code and JSON field is documented and tested.

@@ -1,0 +1,8 @@
+lapce/lapce Cargo.lock
+zed-industries/zed Cargo.lock
+RustPython/RustPython Cargo.lock
+openai/codex codex-rs/Cargo.lock
+huggingface/lerobot uv.lock
+home-assistant/frontend yarn.lock
+matomo-org/matomo composer.lock
+pnpm/pnpm pnpm-lock.yaml
