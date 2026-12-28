@@ -154,7 +154,7 @@ python3 corpus/run.py $(command -v lockwary) /tmp/corpus corpus/repos.txt /tmp/c
 
 ### Speed and memory
 
-Measured in a container with 2 CPUs and 2 GB, on Linux, with generated files: two `package-lock.json` files of 20,000 packages (4.9 MB each) take 0.4 s and 136 MiB at most. Two files of 100,000 packages (25 MB each) take 2.4 s and 677 MiB. Hostile files stop at the limits: 4.1 million values give exit 5 after 0.8 s and 446 MiB at most. `cargo bench` runs the start time and the 20,000 package budget; on the Mac used for this work, the machine was too busy to say anything about start time.
+Measured in a container with 2 CPUs and 2 GB, on Linux, with generated files: two `package-lock.json` files of 20,000 packages (4.9 MB each) take 0.4 s and 136 MiB at most. Two files of 100,000 packages (25 MB each) take 2.4 s and 677 MiB. Hostile files stop at the limits: 4.1 million values give exit 5 after 0.8 s and 446 MiB at most. `cargo bench` on a GitHub worker (ubuntu-latest): start time 0.7 ms at the 99th percentile of 200 runs, two files of 20,000 packages in 231 ms (best of 5) with 132 MiB.
 
 ## Development
 
