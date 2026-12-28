@@ -1,0 +1,923 @@
+//! Two states of one lock file in, the changes that an ordinary update does
+//! not explain out.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::finding::{Check, Finding, Severity};
+use crate::model::{Kind, Lock, Pin, Pkg, Tri, short};
+use crate::value::Oddity;
+
+const MASS_MOVE: usize = 10;
+
+pub(crate) struct Outcome {
+    pub(crate) findings: Vec<Finding>,
+    /// Names that changed in an ordinary way, with what happened to them.
+    pub(crate) ordinary: Vec<String>,
+    pub(crate) blind: Vec<String>,
+}
+
+type Key<'a> = (&'a str, &'a str, &'a str);
+
+fn key(pkg: &Pkg) -> Key<'_> {
+    (&pkg.name, &pkg.version, pkg.patch.as_deref().unwrap_or(""))
+}
+
+fn group<'a>(lock: &'a Lock) -> BTreeMap<Key<'a>, Vec<&'a Pkg>> {
+    let mut groups: BTreeMap<Key<'a>, Vec<&Pkg>> = BTreeMap::new();
+    for pkg in lock.pkgs.iter().filter(|pkg| !pkg.own) {
+        groups.entry(key(pkg)).or_default().push(pkg);
+    }
+    groups
+}
+
+struct Move<'a> {
+    pkg: &'a Pkg,
+    from: std::rc::Rc<str>,
+    to: String,
+    look: bool,
+}
+
+/// What the earlier state says about a name, or about one version of it.
+/// Made once, so that a lock file with thousands of copies stays linear.
+#[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "flags of what the earlier state held"
+)]
+struct Earlier<'a> {
+    versions: BTreeSet<&'a str>,
+    recorded: Vec<&'a Pkg>,
+    ids: BTreeSet<&'a str>,
+    hosts: BTreeSet<&'a str>,
+    only_kind: Option<Kind>,
+    mixed_kinds: bool,
+    plain_http: bool,
+    commits: BTreeSet<&'a str>,
+    plugin: bool,
+    all_scripts_off: bool,
+    hashes: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    first_hash: Option<&'a crate::model::Hash>,
+    first_by_algo: BTreeMap<&'a str, &'a crate::model::Hash>,
+    placed: BTreeMap<&'a str, (&'a crate::model::Hash, &'a str)>,
+    files: BTreeMap<&'a str, Option<&'a crate::model::Hash>>,
+    inconsistent: BTreeSet<&'a str>,
+    any: bool,
+}
+
+fn earlier<'a>(pkgs: &[&'a Pkg]) -> Earlier<'a> {
+    let mut out = Earlier {
+        all_scripts_off: true,
+        any: !pkgs.is_empty(),
+        ..Earlier::default()
+    };
+    for pkg in pkgs {
+        out.versions.insert(&pkg.version);
+        if pkg.source.kind != Kind::Unrecorded {
+            if out.ids.insert(&pkg.source.id) {
+                out.recorded.push(pkg);
+            }
+            out.hosts.insert(&pkg.source.host);
+            match out.only_kind {
+                None => out.only_kind = Some(pkg.source.kind),
+                Some(kind) if kind != pkg.source.kind => out.mixed_kinds = true,
+                Some(_) => {}
+            }
+        }
+        out.plain_http |= pkg.source.plain_http;
+        if let Some(commit) = pkg.commit.as_deref() {
+            out.commits.insert(commit);
+        }
+        out.plugin |= pkg.plugin;
+        out.all_scripts_off &= pkg.scripts == Tri::No;
+        for hash in &pkg.hashes {
+            out.hashes.entry(&hash.algo).or_default().insert(&hash.hex);
+            out.first_hash.get_or_insert(hash);
+            out.first_by_algo.entry(&hash.algo).or_insert(hash);
+        }
+        if let Some(hash) = pkg.hashes.first() {
+            out.placed
+                .entry(&pkg.place)
+                .or_insert((hash, &pkg.source.id));
+        }
+        for file in &pkg.files {
+            out.files.insert(&file.name, file.hash.as_ref());
+        }
+        if let Some(why) = &pkg.inconsistent {
+            out.inconsistent.insert(why);
+        }
+    }
+    out
+}
+
+pub(crate) fn compare(file: &str, base: &Lock, head: &Lock) -> Outcome {
+    let mut run = Run {
+        file,
+        findings: Vec::new(),
+        moves: Vec::new(),
+        flagged: BTreeSet::new(),
+        not_compared: BTreeMap::new(),
+        unrecorded: 0,
+        explained: BTreeSet::new(),
+        explained_moves: Vec::new(),
+        sources_changed: false,
+        new_hosts: BTreeMap::new(),
+    };
+    run.explain(base, head);
+    let base_hosts: BTreeSet<&str> = base
+        .pkgs
+        .iter()
+        .filter(|pkg| matches!(pkg.source.kind, Kind::Registry | Kind::Archive))
+        .map(|pkg| crate::url::canonical_host(&pkg.source.host))
+        .collect();
+    let base_groups = group(base);
+    let head_groups = group(head);
+    let mut base_by_name: BTreeMap<&str, Vec<&Pkg>> = BTreeMap::new();
+    for pkg in base.pkgs.iter().filter(|pkg| !pkg.own) {
+        base_by_name.entry(&pkg.name).or_default().push(pkg);
+    }
+    let base_names: BTreeMap<&str, Earlier<'_>> = base_by_name
+        .iter()
+        .map(|(name, pkgs)| (*name, earlier(pkgs)))
+        .collect();
+    let nothing = Earlier::default();
+    let needed_by = needed_by(head);
+    let mut unneeded = Vec::new();
+    let mut lookalikes = Vec::new();
+    let skeletons = skeletons(base, head);
+    for (found, now) in &head_groups {
+        let before = earlier(base_groups.get(found).map_or_default(Vec::as_slice));
+        let same_name = base_names.get(found.0).unwrap_or(&nothing);
+        run.internal(now, &before);
+        if before.any {
+            run.same_version(now, &before);
+        } else {
+            run.two_hashes(now);
+            if same_name.any {
+                run.new_version(now, same_name);
+            } else {
+                run.fresh(now, &needed_by);
+                run.new_host(now[0], &base_hosts);
+                if let Some(other) = lookalike(&skeletons, found.0) {
+                    lookalikes.push((now[0], other));
+                }
+                if let Some(wanted) = &head.wanted {
+                    let asked = wanted.contains(found.0) || needed_by.contains_key(found.0);
+                    if !asked {
+                        unneeded.push(now[0]);
+                    }
+                }
+            }
+        }
+    }
+    run.mass_moves(base);
+    for (pkg, other) in lookalikes {
+        run.add(
+            Check::Lookalike,
+            Severity::Look,
+            pkg,
+            format!("new, and its name looks like {other}"),
+            String::new(),
+            other,
+        );
+    }
+    run.new_hosts();
+    run.unneeded(&unneeded);
+    run.settings(base, head);
+    run.oddities(&base.oddities, &head.oddities);
+    run.finish(base, head)
+}
+
+struct Run<'a> {
+    file: &'a str,
+    findings: Vec<Finding>,
+    moves: Vec<Move<'a>>,
+    flagged: BTreeSet<String>,
+    not_compared: BTreeMap<(String, String), usize>,
+    unrecorded: usize,
+    explained: BTreeSet<String>,
+    explained_moves: Vec<String>,
+    sources_changed: bool,
+    new_hosts: BTreeMap<String, Vec<&'a Pkg>>,
+}
+
+impl<'a> Run<'a> {
+    /// A source that moved is explained when the manifest changed what it
+    /// asks for, or where it looks.
+    fn explain(&mut self, base: &Lock, head: &Lock) {
+        let (Some(before), Some(after)) = (&base.declared, &head.declared) else {
+            return;
+        };
+        let names: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+        for name in names {
+            if before.get(name) == after.get(name) {
+                continue;
+            }
+            if name == crate::manifest::SOURCES {
+                self.sources_changed = true;
+            } else {
+                self.explained.insert(name.clone());
+            }
+        }
+    }
+
+    fn new_host(&mut self, pkg: &'a Pkg, known: &BTreeSet<&str>) {
+        if known.is_empty()
+            || !matches!(pkg.source.kind, Kind::Registry | Kind::Archive)
+            || known.contains(crate::url::canonical_host(&pkg.source.host))
+            || self.explained.contains(&crate::manifest::key(&pkg.name))
+        {
+            return;
+        }
+        self.new_hosts
+            .entry(pkg.source.describe())
+            .or_default()
+            .push(pkg);
+    }
+
+    fn add(
+        &mut self,
+        check: Check,
+        severity: Severity,
+        pkg: &Pkg,
+        message: String,
+        before: String,
+        after: String,
+    ) {
+        self.flagged.insert(pkg.name.clone());
+        self.findings.push(Finding {
+            check,
+            severity,
+            file: self.file.to_owned(),
+            package: pkg.name.clone(),
+            version: pkg.version.clone(),
+            line: pkg.line,
+            message,
+            before,
+            after,
+            accepted: None,
+        });
+    }
+
+    fn internal(&mut self, now: &[&Pkg], before: &Earlier<'_>) {
+        for pkg in now {
+            let Some(why) = &pkg.inconsistent else {
+                continue;
+            };
+            if before.inconsistent.contains(why.as_str()) {
+                continue;
+            }
+            self.add(
+                Check::Mismatch,
+                Severity::Strong,
+                pkg,
+                why.clone(),
+                String::new(),
+                why.clone(),
+            );
+        }
+    }
+
+    fn two_hashes(&mut self, now: &[&Pkg]) {
+        let mut seen: BTreeMap<(&str, &str), (&str, &Pkg)> = BTreeMap::new();
+        let mut found = None;
+        for pkg in now {
+            for hash in &pkg.hashes {
+                let entry = seen
+                    .entry((&hash.algo, &pkg.source.id))
+                    .or_insert((&hash.hex, pkg));
+                if entry.0 != hash.hex {
+                    found = Some((
+                        *pkg,
+                        entry
+                            .1
+                            .hashes
+                            .iter()
+                            .find(|old| old.algo == hash.algo)
+                            .map(super::model::Hash::short),
+                        hash.short(),
+                    ));
+                }
+            }
+        }
+        if let Some((pkg, old, new)) = found {
+            let old = old.unwrap_or_default();
+            self.add(
+                Check::ChecksumChanged,
+                Severity::Strong,
+                pkg,
+                format!("two checksums for one version: {old} and {new}"),
+                old,
+                new,
+            );
+        }
+    }
+
+    fn fresh(&mut self, now: &[&Pkg], needed_by: &BTreeMap<String, Vec<String>>) {
+        let pkg = now[0];
+        if now.iter().any(|pkg| pkg.scripts == Tri::Yes) {
+            let by = needed_by
+                .get(&pkg.name)
+                .map_or_default(|list| list.join(", "));
+            let tail = if by.is_empty() {
+                String::new()
+            } else {
+                format!(", needed by: {by}")
+            };
+            self.add(
+                Check::InstallScript,
+                Severity::Look,
+                pkg,
+                format!("new, runs a script at installation{tail}"),
+                String::new(),
+                "new".into(),
+            );
+        }
+        if now.iter().any(|pkg| pkg.plugin) {
+            self.add(
+                Check::Plugin,
+                Severity::Look,
+                pkg,
+                "new, runs code inside the package manager".into(),
+                String::new(),
+                "new".into(),
+            );
+        }
+    }
+
+    fn new_version(&mut self, now: &[&'a Pkg], same_name: &Earlier<'_>) {
+        let pkg = now[0];
+        if same_name.versions.contains(pkg.version.as_str()) {
+            self.add(
+                Check::PatchChanged,
+                Severity::Look,
+                pkg,
+                "the patch applied to this version changed, so its contents did".into(),
+                String::new(),
+                pkg.patch.clone().unwrap_or_default(),
+            );
+            return;
+        }
+        self.moved(now, same_name, true);
+        if now.iter().any(|pkg| pkg.scripts == Tri::Yes) && same_name.all_scripts_off {
+            self.add(
+                Check::InstallScript,
+                Severity::Look,
+                pkg,
+                "now runs a script at installation, the earlier version did not".into(),
+                "none".into(),
+                "script".into(),
+            );
+        }
+        if now.iter().any(|pkg| pkg.plugin) && !same_name.plugin {
+            self.add(
+                Check::Plugin,
+                Severity::Look,
+                pkg,
+                "now runs code inside the package manager, the earlier version did not".into(),
+                "none".into(),
+                "plugin".into(),
+            );
+        }
+    }
+
+    fn moved(&mut self, now: &[&'a Pkg], earlier: &Earlier<'_>, version_changed: bool) {
+        let from: std::rc::Rc<str> = {
+            let mut names: Vec<String> = earlier
+                .recorded
+                .iter()
+                .take(3)
+                .map(|old| old.source.describe())
+                .collect();
+            if earlier.recorded.len() > 3 {
+                names.push(format!("{} more", earlier.recorded.len() - 3));
+            }
+            names.join(" and ").into()
+        };
+        let mut seen = BTreeSet::new();
+        for pkg in now {
+            if pkg.source.kind == Kind::Unrecorded {
+                self.unrecorded += 1;
+                continue;
+            }
+            if earlier.ids.is_empty() || earlier.ids.contains(pkg.source.id.as_str()) {
+                if pkg.source.plain_http && !earlier.plain_http {
+                    self.add(
+                        Check::Insecure,
+                        Severity::Strong,
+                        pkg,
+                        format!("now fetched over plain http from {}", pkg.source.describe()),
+                        String::new(),
+                        pkg.source.describe(),
+                    );
+                }
+                continue;
+            }
+            if !seen.insert(pkg.source.id.clone()) {
+                continue;
+            }
+            let both_registries = earlier.only_kind == Some(Kind::Registry)
+                && !earlier.mixed_kinds
+                && pkg.source.kind == Kind::Registry;
+            if self.explained.contains(&crate::manifest::key(&pkg.name))
+                || (self.sources_changed && both_registries)
+            {
+                self.explained_moves.push(format!(
+                    "{} {} now from {}, was {} (the manifest asks for it)",
+                    pkg.name,
+                    pkg.version,
+                    pkg.source.describe(),
+                    from
+                ));
+                continue;
+            }
+            let same_host = earlier.hosts.contains(pkg.source.host.as_str())
+                && matches!(pkg.source.kind, Kind::Git | Kind::Archive)
+                && earlier.only_kind == Some(pkg.source.kind)
+                && !earlier.mixed_kinds;
+            let same_commit = pkg
+                .commit
+                .as_deref()
+                .is_some_and(|commit| earlier.commits.contains(commit));
+            let owner_only = same_host && (version_changed || same_commit);
+            self.moves.push(Move {
+                pkg,
+                from: std::rc::Rc::clone(&from),
+                to: pkg.source.describe(),
+                look: pkg.source.kind == Kind::Local || owner_only,
+            });
+        }
+    }
+
+    fn same_version(&mut self, now: &[&'a Pkg], before: &Earlier<'_>) {
+        self.moved(now, before, false);
+        let pkg = now[0];
+        self.checksums(now, before);
+        self.commits(now, before);
+        self.files(now, before);
+        if now.iter().any(|pkg| pkg.scripts == Tri::Yes) && before.all_scripts_off {
+            self.add(
+                Check::InstallScript,
+                Severity::Strong,
+                pkg,
+                "same version, now runs a script at installation".into(),
+                "none".into(),
+                "script".into(),
+            );
+        }
+        if now.iter().any(|pkg| pkg.plugin) && !before.plugin {
+            self.add(
+                Check::Plugin,
+                Severity::Strong,
+                pkg,
+                "same version, now runs code inside the package manager".into(),
+                "none".into(),
+                "plugin".into(),
+            );
+        }
+    }
+
+    fn checksums(&mut self, now: &[&Pkg], before: &Earlier<'_>) {
+        let pkg = now[0];
+        let lost = now.iter().find(|pkg| {
+            pkg.hashes.is_empty()
+                && before
+                    .placed
+                    .get(pkg.place.as_str())
+                    .is_some_and(|(_, id)| *id == pkg.source.id)
+        });
+        if let Some(pkg) = lost {
+            let was = before
+                .placed
+                .get(pkg.place.as_str())
+                .map_or_default(|(hash, _)| hash.short());
+            self.add(
+                Check::ChecksumRemoved,
+                Severity::Strong,
+                pkg,
+                format!("same version, the checksum {was} is gone"),
+                was,
+                "none".into(),
+            );
+            return;
+        }
+        let mut comparable = false;
+        let mut new_first = None;
+        let mut reported = false;
+        for hash in now.iter().flat_map(|pkg| &pkg.hashes) {
+            new_first.get_or_insert(hash);
+            let Some(known) = before.hashes.get(hash.algo.as_str()) else {
+                continue;
+            };
+            comparable = true;
+            if !known.contains(hash.hex.as_str()) && !reported {
+                reported = true;
+                let was = before
+                    .first_by_algo
+                    .get(hash.algo.as_str())
+                    .map_or_default(|first| first.short());
+                self.add(
+                    Check::ChecksumChanged,
+                    Severity::Strong,
+                    pkg,
+                    format!("same version, other checksum: {was} -> {}", hash.short()),
+                    was,
+                    hash.short(),
+                );
+            }
+        }
+        if !comparable && let (Some(old), Some(new)) = (before.first_hash, new_first) {
+            *self
+                .not_compared
+                .entry((old.algo.clone(), new.algo.clone()))
+                .or_default() += 1;
+        }
+    }
+
+    fn commits(&mut self, now: &[&Pkg], before: &Earlier<'_>) {
+        if before.commits.is_empty() {
+            return;
+        }
+        for pkg in now {
+            let Some(commit) = pkg.commit.as_deref() else {
+                continue;
+            };
+            if before.commits.contains(commit) || pkg.pin == Pin::Moving {
+                continue;
+            }
+            let was = short(before.commits.iter().next().copied().unwrap_or(""));
+            let severity = if pkg.pin == Pin::Fixed {
+                Severity::Strong
+            } else {
+                Severity::Look
+            };
+            self.add(
+                Check::CommitChanged,
+                severity,
+                pkg,
+                format!("same version, other commit: {was} -> {}", short(commit)),
+                was,
+                short(commit),
+            );
+            return;
+        }
+    }
+
+    fn files(&mut self, now: &[&Pkg], before: &Earlier<'_>) {
+        let pkg = now[0];
+        if before.files.is_empty() {
+            return;
+        }
+        let mut added = Vec::new();
+        for file in now.iter().flat_map(|pkg| &pkg.files) {
+            match before.files.get(file.name.as_str()) {
+                None => added.push(file.name.clone()),
+                Some(Some(was)) => {
+                    if let Some(hash) = &file.hash
+                        && hash != *was
+                    {
+                        self.add(
+                            Check::FileChanged,
+                            Severity::Strong,
+                            pkg,
+                            format!(
+                                "same file {}, other checksum: {} -> {}",
+                                file.name,
+                                was.short(),
+                                hash.short()
+                            ),
+                            was.short(),
+                            format!("{} {}", file.name, hash.short()),
+                        );
+                    }
+                }
+                Some(None) => {}
+            }
+        }
+        if !added.is_empty() {
+            let count = added.len();
+            let shown: Vec<String> = added.iter().take(3).cloned().collect();
+            let more = if count > 3 {
+                format!(" and {} more", count - 3)
+            } else {
+                String::new()
+            };
+            self.add(
+                Check::FileAdded,
+                Severity::Look,
+                pkg,
+                format!(
+                    "{count} new file{} under an old version: {}{more}",
+                    if count == 1 { "" } else { "s" },
+                    shown.join(", ")
+                ),
+                String::new(),
+                added.join(","),
+            );
+        }
+    }
+
+    fn mass_moves(&mut self, base: &Lock) {
+        let mut by_pair: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+        for (index, found) in self.moves.iter().enumerate() {
+            let from = found.from.to_string();
+            by_pair
+                .entry((from, found.to.clone()))
+                .or_default()
+                .push(index);
+        }
+        let mut sizes: BTreeMap<String, usize> = BTreeMap::new();
+        for pkg in base.pkgs.iter().filter(|pkg| !pkg.own) {
+            *sizes.entry(pkg.source.describe()).or_default() += 1;
+        }
+        let mut grouped = BTreeSet::new();
+        for ((from, to), indexes) in &by_pair {
+            let had = sizes.get(from).copied().unwrap_or(0).max(1);
+            if indexes.len() >= MASS_MOVE && indexes.len() * 5 >= had * 4 {
+                grouped.extend(indexes.iter().copied());
+                let first = self.moves[indexes[0]].pkg;
+                let message = format!("{} packages moved from {from} to {to}", indexes.len());
+                self.findings.push(Finding {
+                    check: Check::SourceMovedMany,
+                    severity: Severity::Look,
+                    file: self.file.to_owned(),
+                    package: format!("{} packages", indexes.len()),
+                    version: String::new(),
+                    line: first.line,
+                    message,
+                    before: from.clone(),
+                    after: to.clone(),
+                    accepted: None,
+                });
+                for index in indexes {
+                    self.flagged.insert(self.moves[*index].pkg.name.clone());
+                }
+            }
+        }
+        let moves = std::mem::take(&mut self.moves);
+        for (index, found) in moves.iter().enumerate() {
+            if grouped.contains(&index) {
+                continue;
+            }
+            let severity = if found.look {
+                Severity::Look
+            } else {
+                Severity::Strong
+            };
+            let from = found.from.to_string();
+            self.add(
+                Check::SourceMoved,
+                severity,
+                found.pkg,
+                format!("now from {}, was {from}", found.to),
+                from,
+                found.to.clone(),
+            );
+        }
+    }
+
+    fn new_hosts(&mut self) {
+        let hosts = std::mem::take(&mut self.new_hosts);
+        for (host, found) in hosts {
+            let mut names: Vec<&str> = found.iter().map(|pkg| pkg.name.as_str()).collect();
+            names.sort_unstable();
+            names.dedup();
+            let count = names.len();
+            let shown: Vec<&str> = names.iter().take(3).copied().collect();
+            let more = if count > 3 {
+                format!(" and {} more", count - 3)
+            } else {
+                String::new()
+            };
+            let first = found[0];
+            for name in &names {
+                self.flagged.insert((*name).to_owned());
+            }
+            self.findings.push(Finding {
+                check: Check::NewHost,
+                severity: Severity::Look,
+                file: self.file.to_owned(),
+                package: names.join(", "),
+                version: String::new(),
+                line: first.line,
+                message: format!("{count} new package{} from {host}, which nothing else in this file uses: {}{more}", if count == 1 { "" } else { "s" }, shown.join(", ")),
+                before: String::new(),
+                after: host,
+                accepted: None,
+            });
+        }
+    }
+
+    fn unneeded(&mut self, found: &[&Pkg]) {
+        if found.is_empty() {
+            return;
+        }
+        let mut names: Vec<String> = found.iter().map(|pkg| pkg.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        let count = names.len();
+        let shown: Vec<String> = names.iter().take(5).cloned().collect();
+        let more = if count > 5 {
+            format!(" and {} more", count - 5)
+        } else {
+            String::new()
+        };
+        let first = found[0];
+        for name in &names {
+            self.flagged.insert(name.clone());
+        }
+        self.findings.push(Finding {
+            check: Check::Unneeded,
+            severity: Severity::Look,
+            file: self.file.to_owned(),
+            package: names.join(", "),
+            version: String::new(),
+            line: first.line,
+            message: format!(
+                "{count} new package{} that nothing asks for: {}{more}",
+                if count == 1 { "" } else { "s" },
+                shown.join(", ")
+            ),
+            before: String::new(),
+            after: names.join(","),
+            accepted: None,
+        });
+    }
+
+    fn settings(&mut self, base: &Lock, head: &Lock) {
+        let old: BTreeMap<&str, &str> = base
+            .settings
+            .iter()
+            .map(|(key, value, _)| (key.as_str(), value.as_str()))
+            .collect();
+        let new: BTreeMap<&str, (&str, u32)> = head
+            .settings
+            .iter()
+            .map(|(key, value, line)| (key.as_str(), (value.as_str(), *line)))
+            .collect();
+        let keys: BTreeSet<&str> = old.keys().chain(new.keys()).copied().collect();
+        for key in keys {
+            let was = old.get(key).copied();
+            let now = new.get(key).map(|(value, _)| *value);
+            if was == now {
+                continue;
+            }
+            let line = new.get(key).map_or(0, |(_, line)| *line);
+            self.findings.push(Finding {
+                check: Check::SettingChanged,
+                severity: Severity::Look,
+                file: self.file.to_owned(),
+                package: key.to_owned(),
+                version: String::new(),
+                line,
+                message: match (was, now) {
+                    (None, _) => format!("{key} was added"),
+                    (_, None) => format!("{key} was removed"),
+                    _ => format!("{key} changed"),
+                },
+                before: was.unwrap_or_default().to_owned(),
+                after: now.unwrap_or_default().to_owned(),
+                accepted: None,
+            });
+        }
+    }
+
+    fn oddities(&mut self, base: &[Oddity], head: &[Oddity]) {
+        let mut known: BTreeMap<&str, usize> = BTreeMap::new();
+        for item in base {
+            *known.entry(item.what.as_str()).or_default() += 1;
+        }
+        for item in head {
+            let seen = known.entry(item.what.as_str()).or_default();
+            if *seen > 0 {
+                *seen -= 1;
+                continue;
+            }
+            self.findings.push(Finding {
+                check: Check::Ambiguous,
+                severity: Severity::Strong,
+                file: self.file.to_owned(),
+                package: String::new(),
+                version: String::new(),
+                line: item.line,
+                message: format!(
+                    "{} appears, a package manager may read it another way than this program",
+                    item.what
+                ),
+                before: String::new(),
+                after: item.what.clone(),
+                accepted: None,
+            });
+        }
+    }
+
+    fn finish(mut self, base: &Lock, head: &Lock) -> Outcome {
+        let mut ordinary = Vec::new();
+        let old = versions(base);
+        let new = versions(head);
+        let names: BTreeSet<&str> = old.keys().chain(new.keys()).copied().collect();
+        for name in names {
+            let before = old.get(name).cloned().unwrap_or_default();
+            let after = new.get(name).cloned().unwrap_or_default();
+            if before == after || self.flagged.contains(name) {
+                continue;
+            }
+            let mut line = describe(name, &before, &after);
+            if self.explained.contains(&crate::manifest::key(name)) {
+                line.push_str(" (the manifest changed too)");
+            }
+            ordinary.push(line);
+        }
+        ordinary.append(&mut self.explained_moves);
+        let mut blind = Vec::new();
+        for ((from, to), count) in &self.not_compared {
+            blind.push(format!(
+                "{count} checksums not compared, the algorithm changed from {from} to {to}"
+            ));
+        }
+        if self.unrecorded > 0 {
+            blind.push(format!(
+                "{} packages no longer record an address, so their source was not compared",
+                self.unrecorded
+            ));
+        }
+        self.findings.sort_by(|a, b| {
+            b.severity
+                .cmp(&a.severity)
+                .then(a.check.cmp(&b.check))
+                .then(a.package.cmp(&b.package))
+                .then(a.version.cmp(&b.version))
+        });
+        Outcome {
+            findings: self.findings,
+            ordinary,
+            blind,
+        }
+    }
+}
+
+fn versions(lock: &Lock) -> BTreeMap<&str, BTreeSet<String>> {
+    let mut map: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for pkg in lock.pkgs.iter().filter(|pkg| !pkg.own) {
+        map.entry(&pkg.name)
+            .or_default()
+            .insert(pkg.version.clone());
+    }
+    map
+}
+
+fn describe(name: &str, before: &BTreeSet<String>, after: &BTreeSet<String>) -> String {
+    let join = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>().join(", ");
+    match (before.is_empty(), after.is_empty()) {
+        (true, _) => format!("{name} added {}", join(after)),
+        (_, true) => format!("{name} removed {}", join(before)),
+        _ => format!("{name} {} -> {}", join(before), join(after)),
+    }
+}
+
+fn needed_by(lock: &Lock) -> BTreeMap<String, Vec<String>> {
+    let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for pkg in &lock.pkgs {
+        for name in &pkg.requires {
+            map.entry(name.clone())
+                .or_default()
+                .insert(pkg.name.clone());
+        }
+    }
+    map.into_iter()
+        .map(|(name, by)| {
+            let mut list: Vec<String> = by.into_iter().take(3).collect();
+            list.sort();
+            (name, list)
+        })
+        .collect()
+}
+
+fn skeleton(name: &str) -> String {
+    let lower = name.to_lowercase().replace("rn", "m").replace("vv", "w");
+    lower
+        .chars()
+        .map(|c| match c {
+            '1' | 'i' => 'l',
+            '0' => 'o',
+            other => other,
+        })
+        .collect()
+}
+
+fn skeletons(base: &Lock, head: &Lock) -> BTreeMap<String, BTreeSet<String>> {
+    let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for pkg in base.pkgs.iter().chain(&head.pkgs) {
+        map.entry(skeleton(&pkg.name))
+            .or_default()
+            .insert(pkg.name.clone());
+    }
+    map
+}
+
+fn lookalike(skeletons: &BTreeMap<String, BTreeSet<String>>, name: &str) -> Option<String> {
+    skeletons
+        .get(&skeleton(name))?
+        .iter()
+        .find(|other| other.as_str() != name)
+        .cloned()
+}
