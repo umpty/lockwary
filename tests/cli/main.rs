@@ -1,9 +1,12 @@
-use std::process::Command;
-
-#[test]
-fn prints_greeting() {
-    let binary = env!("CARGO_BIN_EXE_lockwary");
-    let output = Command::new(binary).output().unwrap();
-    assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello, world\n");
-}
+mod accept;
+mod common;
+mod explain;
+mod fixtures;
+mod formats;
+mod hostile;
+mod ordinary;
+mod output;
+mod range;
+mod readme;
+mod scale;
+mod variants;

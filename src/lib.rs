@@ -1,15 +1,21 @@
 #![forbid(unsafe_code)]
 
-pub fn greet(name: &str) -> String {
-    format!("hello, {name}")
-}
+mod accept;
+mod check;
+mod cli;
+mod compare;
+mod error;
+mod finding;
+mod format;
+mod json;
+mod manifest;
+mod model;
+mod report;
+mod source;
+mod text;
+mod tomlv;
+mod url;
+mod value;
+mod yaml;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn greets() {
-        assert_eq!(greet("world"), "hello, world");
-    }
-}
+pub use cli::run;
