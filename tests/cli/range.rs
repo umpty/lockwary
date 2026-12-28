@@ -204,6 +204,7 @@ fn a_new_lock_file_and_a_removed_one_are_said() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_lock_file_that_is_a_symbolic_link_is_not_followed() {
     let (lock, _) = fixtures::npm();
