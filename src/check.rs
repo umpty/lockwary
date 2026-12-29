@@ -170,40 +170,115 @@ pub(crate) fn judge(setup: &Setup) -> Result<Report, String> {
 }
 
 /// A lock file that goes away while another of the same kind appears in the
-/// same change is one that was moved: compare the two.
+/// same change is one that was moved: compare the two. Git's own rename
+/// information and the contents say which belongs to which; when that is not
+/// certain, every candidate is compared and the answer says so.
 fn pair_moved(setup: &Setup, files: &mut Vec<FileReport>) {
     let kind = |path: &str| format::format_of(path.rsplit('/').next().unwrap_or(path), "");
     let removed: Vec<usize> = (0..files.len())
         .filter(|at| matches!(files[*at].outcome, Outcome::Removed { .. }))
         .collect();
+    if removed.is_empty() {
+        return;
+    }
+    let renames = setup.base.renames(&setup.head);
     let mut taken = Vec::new();
-    for gone in removed {
+    let mut extra = Vec::new();
+    for gone in &removed {
+        let gone = *gone;
         let Some(kind_gone) = kind(&files[gone].path) else {
             continue;
         };
-        let Some(found) = (0..files.len()).find(|at| {
-            matches!(files[*at].outcome, Outcome::New { .. })
-                && !taken.contains(at)
-                && kind(&files[*at].path) == Some(kind_gone)
-        }) else {
+        let candidates: Vec<usize> = (0..files.len())
+            .filter(|at| {
+                matches!(files[*at].outcome, Outcome::New { .. })
+                    && kind(&files[*at].path) == Some(kind_gone)
+            })
+            .collect();
+        if candidates.is_empty() {
             continue;
+        }
+        let base_path = files[gone].path.clone();
+        let rivals = removed
+            .iter()
+            .filter(|at| kind(&files[**at].path) == Some(kind_gone))
+            .count();
+        let mut scored: Vec<(usize, usize)> = candidates
+            .iter()
+            .map(|at| {
+                let shared = if removed.len() * candidates.len() > 400 {
+                    0
+                } else {
+                    overlap(setup, &base_path, &files[*at].path)
+                };
+                (shared, *at)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.cmp(a));
+        let hinted = scored.iter().find(|(_, at)| {
+            renames
+                .iter()
+                .any(|(from, to)| *from == base_path && *to == files[*at].path)
+        });
+        let best = scored[0];
+        let sure = match hinted {
+            Some(hint) => hint.1 == best.1 && scored.get(1).is_none_or(|next| next.0 < best.0),
+            None => candidates.len() == 1 && rivals == 1,
         };
-        let (base_path, head_path) = (files[gone].path.clone(), files[found].path.clone());
-        if let Some(mut report) = file_report_pair(setup, &base_path, &head_path) {
+        let chosen: Vec<usize> = if sure {
+            vec![best.1]
+        } else {
+            scored.iter().take(4).map(|(_, at)| *at).collect()
+        };
+        let mut first = true;
+        for at in chosen {
+            let head_path = files[at].path.clone();
+            let Some(mut report) = file_report_pair(setup, &base_path, &head_path) else {
+                continue;
+            };
             report.blind.push(format!(
                 "the lock file moved from {base_path} to {head_path}"
             ));
-            files[found] = report;
-            taken.push(found);
-            taken.push(gone);
+            if !sure {
+                report.unread.push(format!(
+                    "{base_path} could have moved to {head_path} or to another lock file: every pair was compared, none is certain"
+                ));
+            }
+            if first && !taken.contains(&at) {
+                files[at] = report;
+                taken.push(at);
+            } else {
+                extra.push(report);
+            }
+            first = false;
         }
+        taken.push(gone);
     }
     taken.sort_unstable();
+    taken.dedup();
     for at in taken.into_iter().rev() {
         if matches!(files[at].outcome, Outcome::Removed { .. }) {
             files.remove(at);
         }
     }
+    files.extend(extra);
+}
+
+/// How many distinct lines two lock files share.
+fn overlap(setup: &Setup, base_path: &str, head_path: &str) -> usize {
+    let (Fetch::Found(old), Fetch::Found(new)) =
+        (setup.base.read(base_path), setup.head.read(head_path))
+    else {
+        return 0;
+    };
+    let lines = |bytes: &[u8]| -> BTreeSet<String> {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .map(|line| line.trim().to_owned())
+            .filter(|line| line.len() > 2)
+            .collect()
+    };
+    lines(&old).intersection(&lines(&new)).count()
 }
 
 fn load_accepts(setup: &Setup) -> Result<(Vec<Entry>, Option<Vec<u8>>), String> {

@@ -54,7 +54,10 @@ pub(crate) fn parse_poetry(tree: &Tree, manifest: Option<&Value>) -> Result<Lock
             "lock-version {version}, this program reads 1 and 2"
         )));
     }
-    let mut lock = Lock::default();
+    let mut lock = Lock {
+        checksummed: true,
+        ..Lock::default()
+    };
     lock.blind
         .push("install scripts: poetry.lock does not record them".into());
     let old_files = metadata.and_then(|metadata| field(metadata, "files"));
@@ -117,7 +120,10 @@ pub(crate) fn parse_uv(tree: &Tree) -> Result<Lock, Unreadable> {
             "uv.lock version {version}, this program reads 1"
         )));
     }
-    let mut lock = Lock::default();
+    let mut lock = Lock {
+        checksummed: true,
+        ..Lock::default()
+    };
     let mut unread = 0_usize;
     lock.blind
         .push("install scripts: uv.lock does not record them".into());
@@ -234,7 +240,10 @@ pub(crate) fn parse_pylock(tree: &Tree, manifest: Option<&Value>) -> Result<Lock
             "lock-version {version}, this program reads 1"
         )));
     }
-    let mut lock = Lock::default();
+    let mut lock = Lock {
+        checksummed: true,
+        ..Lock::default()
+    };
     let mut unread = 0_usize;
     if field(root, "packages").is_none() {
         lock.unread

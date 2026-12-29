@@ -27,6 +27,7 @@ pub(crate) fn parse(tree: &Tree, manifest: Option<&Value>) -> Result<Lock, Unrea
     }
     let mut lock = Lock {
         oddities: tree.oddities.clone(),
+        checksummed: true,
         ..Lock::default()
     };
     lock.blind
@@ -151,6 +152,15 @@ fn inconsistency(
         .iter()
         .find_map(|ending| last.strip_suffix(ending))
         .unwrap_or(last);
+    let last = if address.host.contains("gitlab") && address.path.contains("/repository/archive") {
+        address
+            .query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("sha="))
+            .unwrap_or(source)
+    } else {
+        last
+    };
     (!last.is_empty() && !last.eq_ignore_ascii_case(source)).then(|| {
         format!(
             "the dist address ends in {}, not in the reference {}",
@@ -177,6 +187,17 @@ fn composer_source(address: &Url) -> Source {
             owner.to_ascii_lowercase(),
             name.trim_end_matches(".git").to_ascii_lowercase()
         )
+    } else if address.host.contains("gitlab") && address.path.contains("/api/v4/projects/") {
+        let project = address
+            .path
+            .split("/api/v4/projects/")
+            .nth(1)
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or("")
+            .replace("%2F", "/")
+            .replace("%2f", "/")
+            .to_ascii_lowercase();
+        format!("{}/{project}", address.host)
     } else if address.host == "bitbucket.org" || address.host.contains("gitlab") {
         address.repository()
     } else {

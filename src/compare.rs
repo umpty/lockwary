@@ -64,6 +64,7 @@ struct Earlier<'a> {
     inconsistent: BTreeSet<&'a str>,
     places: BTreeSet<&'a str>,
     requires: BTreeSet<&'a str>,
+    proven: bool,
     any: bool,
 }
 
@@ -108,6 +109,7 @@ fn earlier<'a>(pkgs: &[&'a Pkg]) -> Earlier<'a> {
         if let Some(why) = &pkg.inconsistent {
             out.inconsistent.insert(why);
         }
+        out.proven |= pkg.hashed();
         out.places.insert(&pkg.place);
         out.requires.extend(pkg.requires.iter().map(String::as_str));
     }
@@ -137,10 +139,16 @@ pub(crate) fn compare(file: &str, base: &Lock, head: &Lock) -> Outcome {
         declared: head.declared.clone().unwrap_or_default(),
         changed_specs: Vec::new(),
         new_specs: Vec::new(),
+        old_specs: Vec::new(),
+        sources_old: String::new(),
+        sources_new: String::new(),
         expects_hashes: head.checksummed,
-        head_hashed: head.pkgs.iter().any(|pkg| {
-            matches!(pkg.source.kind, Kind::Registry | Kind::Archive) && !pkg.hashes.is_empty()
-        }),
+        hashed_hosts: head
+            .pkgs
+            .iter()
+            .filter(|pkg| matches!(pkg.source.kind, Kind::Registry | Kind::Archive) && pkg.hashed())
+            .map(|pkg| crate::url::canonical_host(&pkg.source.host).to_owned())
+            .collect(),
         base_file_hosts: base
             .pkgs
             .iter()
@@ -242,8 +250,11 @@ struct Run<'a> {
     declared: BTreeMap<String, String>,
     changed_specs: Vec<String>,
     new_specs: Vec<String>,
+    old_specs: Vec<String>,
+    sources_old: String,
+    sources_new: String,
     expects_hashes: bool,
-    head_hashed: bool,
+    hashed_hosts: BTreeSet<String>,
     base_file_hosts: BTreeSet<String>,
     base_file_http: bool,
     base_http: bool,
@@ -263,7 +274,18 @@ impl<'a> Run<'a> {
             }
             if name == crate::manifest::SOURCES {
                 self.sources_changed = true;
+                self.sources_old = before
+                    .get(name)
+                    .map_or_else(String::new, |t| t.to_lowercase());
+                self.sources_new = after
+                    .get(name)
+                    .map_or_else(String::new, |t| t.to_lowercase());
             } else {
+                if let Some(spec) = before.get(name)
+                    && self.old_specs.len() < MAX_SPECS
+                {
+                    self.old_specs.push(spec.to_lowercase());
+                }
                 self.explained.insert(name.clone());
                 for spec in [before.get(name), after.get(name)].into_iter().flatten() {
                     if self.changed_specs.len() < MAX_SPECS {
@@ -283,7 +305,7 @@ impl<'a> Run<'a> {
         if known.is_empty()
             || !matches!(pkg.source.kind, Kind::Registry | Kind::Archive | Kind::Git)
             || known.contains(crate::url::canonical_host(&pkg.source.host))
-            || self.explained.contains(&crate::manifest::key(&pkg.name))
+            || self.source_stands(pkg)
         {
             return;
         }
@@ -401,12 +423,12 @@ impl<'a> Run<'a> {
                 "new".into(),
             );
         }
-        self.fresh_source(now);
+        self.fresh_source(now, false);
     }
 
     /// Checks that apply to every package that is new, or new in this version:
     /// plain http, no checksum where the rest has one, files from another host.
-    fn fresh_source(&mut self, now: &[&'a Pkg]) {
+    fn fresh_source(&mut self, now: &[&'a Pkg], earlier_proven: bool) {
         for pkg in now {
             if pkg.source.plain_http && !self.base_http {
                 self.add(
@@ -421,7 +443,13 @@ impl<'a> Run<'a> {
                     pkg.source.describe(),
                 );
             }
-            if self.needs_hash(pkg) && pkg.hashes.is_empty() {
+            let wants = self.needs_hash(pkg)
+                || (earlier_proven
+                    && self.expects_hashes
+                    && !pkg.hash_optional
+                    && matches!(pkg.source.kind, Kind::Registry | Kind::Archive));
+            let partly = !pkg.files.is_empty() && pkg.files.iter().any(|file| file.hash.is_none());
+            if wants && (!pkg.proven() || partly) {
                 self.checksum_names.insert(pkg.name.clone());
                 self.add(
                     Check::ChecksumRemoved,
@@ -439,8 +467,43 @@ impl<'a> Run<'a> {
     fn needs_hash(&self, pkg: &Pkg) -> bool {
         self.expects_hashes
             && !pkg.hash_optional
-            && self.head_hashed
             && matches!(pkg.source.kind, Kind::Registry | Kind::Archive)
+            && self
+                .hashed_hosts
+                .contains(crate::url::canonical_host(&pkg.source.host))
+    }
+
+    /// The new source stands in the manifest: its address, repository or
+    /// index. A changed range of versions says nothing about a server.
+    fn source_stands(&self, pkg: &Pkg) -> bool {
+        if pkg.source.kind == Kind::Local {
+            return self.new_specs.iter().any(|spec| {
+                ["path", "file:", "link:", "workspace", "portal:"]
+                    .iter()
+                    .any(|word| spec.contains(word))
+            });
+        }
+        let marker = marker(&pkg.source);
+        !marker.is_empty()
+            && (self.new_specs.iter().any(|spec| spec.contains(&marker))
+                || self.sources_new.contains(&marker))
+    }
+
+    /// The manifest asked for the new source, or the old one stood in it and
+    /// went away.
+    fn source_asked(&self, pkg: &Pkg, earlier: &Earlier<'_>) -> bool {
+        if self.source_stands(pkg) {
+            return true;
+        }
+        earlier.recorded.iter().any(|old| {
+            let marker = marker(&old.source);
+            old.source.kind != Kind::Local
+                && !marker.is_empty()
+                && (self.old_specs.iter().any(|spec| spec.contains(&marker))
+                    || self.sources_old.contains(&marker))
+                && !(self.new_specs.iter().any(|spec| spec.contains(&marker))
+                    || self.sources_new.contains(&marker))
+        })
     }
 
     fn file_hosts(&mut self, pkg: &'a Pkg, files: &[&crate::model::FileHash]) {
@@ -486,7 +549,7 @@ impl<'a> Run<'a> {
             return;
         }
         self.moved(now, same_name, true);
-        self.fresh_source(now);
+        self.fresh_source(now, same_name.proven);
         if older_than_all(&pkg.version, &same_name.versions) {
             self.add(
                 Check::Downgrade,
@@ -532,10 +595,6 @@ impl<'a> Run<'a> {
             }
             names.join(" and ").into()
         };
-        let old_asked = earlier
-            .recorded
-            .iter()
-            .any(|old| self.repository_asked(old));
         let mut seen = BTreeSet::new();
         for pkg in now {
             if pkg.source.kind == Kind::Unrecorded {
@@ -558,14 +617,7 @@ impl<'a> Run<'a> {
             if !seen.insert(pkg.source.id.clone()) {
                 continue;
             }
-            let both_registries = earlier.only_kind == Some(Kind::Registry)
-                && !earlier.mixed_kinds
-                && pkg.source.kind == Kind::Registry;
-            if self.explained.contains(&crate::manifest::key(&pkg.name))
-                || self.repository_asked(pkg)
-                || old_asked
-                || (self.sources_changed && both_registries)
-            {
+            if self.source_asked(pkg, earlier) {
                 self.explained_moves.push(format!(
                     "{} {} now from {}, was {} (the manifest asks for it)",
                     pkg.name,
@@ -736,7 +788,16 @@ impl<'a> Run<'a> {
             let Some(commit) = pkg.commit.as_deref() else {
                 continue;
             };
-            if before.commits.contains(commit) || pkg.pin == Pin::Moving {
+            if before.commits.contains(commit) {
+                continue;
+            }
+            if pkg.pin == Pin::Moving && !self.revision_asked(pkg, commit) {
+                self.explained_moves.push(format!(
+                    "{} {} now at {}, a branch",
+                    pkg.name,
+                    pkg.version,
+                    short(commit)
+                ));
                 continue;
             }
             if self.revision_asked(pkg, commit) {
@@ -1288,6 +1349,18 @@ fn older_than_all(version: &str, versions: &BTreeSet<&str>) -> bool {
                 pad(&mine) < pad(&other)
             })
         })
+}
+
+/// What of a source stands in a manifest that asks for it.
+fn marker(source: &crate::model::Source) -> String {
+    match source.kind {
+        Kind::Git | Kind::Archive => source
+            .id
+            .split_once('/')
+            .map_or_else(|| source.host.clone(), |(_, path)| path.to_owned()),
+        Kind::Registry => source.id.clone(),
+        Kind::Local | Kind::Unrecorded => String::new(),
+    }
 }
 
 fn repository_path(pkg: &Pkg) -> &str {
