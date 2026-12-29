@@ -5,6 +5,10 @@ use crate::error::Unreadable;
 use crate::value::{Map, Oddity, Tree, Value};
 
 pub(crate) fn parse(text: &str) -> Result<Tree, Unreadable> {
+    parse_with(text, crate::json::MAX_VALUES)
+}
+
+fn parse_with(text: &str, limit: usize) -> Result<Tree, Unreadable> {
     let starts: Vec<usize> = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(at, _)| at + 1))
         .collect();
@@ -16,7 +20,7 @@ pub(crate) fn parse(text: &str) -> Result<Tree, Unreadable> {
         let line = error.span().map_or(0, |span| line_at(span.start));
         Unreadable::broken("not valid TOML", line)
     })?;
-    if count_values(table.get_ref()) > crate::json::MAX_VALUES {
+    if count_values(table.get_ref(), limit) > limit {
         return Err(Unreadable::limit("more than 3 million values"));
     }
     let root = convert_table(table.get_ref(), table.span().start, &line_at);
@@ -27,7 +31,7 @@ pub(crate) fn parse(text: &str) -> Result<Tree, Unreadable> {
     })
 }
 
-fn count_values(table: &DeTable<'_>) -> usize {
+fn count_values(table: &DeTable<'_>, limit: usize) -> usize {
     let mut count = 0;
     let mut work: Vec<&DeValue<'_>> = Vec::new();
     for (_, value) in table {
@@ -35,7 +39,7 @@ fn count_values(table: &DeTable<'_>) -> usize {
     }
     while let Some(value) = work.pop() {
         count += 1;
-        if count > crate::json::MAX_VALUES {
+        if count > limit {
             break;
         }
         match value {
@@ -80,6 +84,13 @@ fn convert(value: &Spanned<DeValue<'_>>, line_at: &dyn Fn(usize) -> u32) -> Valu
 mod tests {
     use super::*;
     use crate::value::field_text;
+
+    #[test]
+    fn too_many_values_are_refused() {
+        let text = "a = [1, 2, 3, 4, 5, 6]\n";
+        assert!(parse_with(text, 100).is_ok());
+        assert!(parse_with(text, 5).is_err());
+    }
 
     #[test]
     fn reads_tables_and_lines() {

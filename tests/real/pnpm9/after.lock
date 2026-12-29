@@ -1,0 +1,32 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      is-positive:
+        specifier: github:kevva/is-positive#3.1.0
+        version: https://codeload.github.com/kevva/is-positive/tar.gz/87d0fb697afbe0f1f76a8373f8eb9babb80dfe80
+      ms:
+        specifier: 2.1.2
+        version: 2.1.2
+
+packages:
+
+  is-positive@https://codeload.github.com/kevva/is-positive/tar.gz/87d0fb697afbe0f1f76a8373f8eb9babb80dfe80:
+    resolution: {tarball: https://codeload.github.com/kevva/is-positive/tar.gz/87d0fb697afbe0f1f76a8373f8eb9babb80dfe80}
+    version: 3.1.0
+    engines: {node: '>=0.10.0'}
+
+  ms@2.1.2:
+    resolution: {integrity: sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w==}
+
+snapshots:
+
+  is-positive@https://codeload.github.com/kevva/is-positive/tar.gz/87d0fb697afbe0f1f76a8373f8eb9babb80dfe80: {}
+
+  ms@2.1.2: {}

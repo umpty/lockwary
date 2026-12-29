@@ -26,6 +26,7 @@ pub(crate) enum Fetch {
 pub(crate) enum Side {
     Git {
         root: PathBuf,
+        id: String,
         files: BTreeMap<String, String>,
         links: std::collections::BTreeSet<String>,
     },
@@ -201,6 +202,7 @@ impl Side {
         }
         Ok(Side::Git {
             links,
+            id: id.to_owned(),
             root: root.to_owned(),
             files,
         })
@@ -282,6 +284,49 @@ impl Side {
 
     /// An identity that is the same when the bytes are the same, so that a
     /// file that did not change is not read twice.
+    /// Which files git itself sees as renamed between two commits.
+    pub(crate) fn renames(&self, other: &Side) -> Vec<(String, String)> {
+        let (Side::Git { root, id: one, .. }, Side::Git { id: two, .. }) = (self, other) else {
+            return Vec::new();
+        };
+        let Ok(out) = git(
+            root,
+            &[
+                "diff-tree",
+                "-r",
+                "-M",
+                "--name-status",
+                "-z",
+                "--end-of-options",
+                one,
+                two,
+            ],
+            MAX_LISTING,
+        ) else {
+            return Vec::new();
+        };
+        let mut parts = out.split(|byte| *byte == 0);
+        let mut found = Vec::new();
+        while let Some(status) = parts.next() {
+            if status.is_empty() {
+                continue;
+            }
+            let width = if status[0] == b'R' || status[0] == b'C' {
+                2
+            } else {
+                1
+            };
+            let names: Vec<&[u8]> = parts.by_ref().take(width).collect();
+            if status[0] == b'R'
+                && let [from, to] = names[..]
+                && let (Ok(from), Ok(to)) = (std::str::from_utf8(from), std::str::from_utf8(to))
+            {
+                found.push((from.to_owned(), to.to_owned()));
+            }
+        }
+        found
+    }
+
     pub(crate) fn object(&self, path: &str) -> Option<String> {
         match self {
             Side::Git { files, .. } => files.get(path).cloned(),
@@ -291,7 +336,9 @@ impl Side {
 
     pub(crate) fn read(&self, path: &str) -> Fetch {
         match self {
-            Side::Git { root, files, links } => {
+            Side::Git {
+                root, files, links, ..
+            } => {
                 if links.contains(path) {
                     return Fetch::Failed(format!(
                         "{path} is a symbolic link, which is not followed"

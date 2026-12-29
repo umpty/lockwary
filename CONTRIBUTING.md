@@ -24,4 +24,4 @@ docker run --rm --init --cpus 2 --memory 2g --pids-limit 1024 -v "$PWD":/src:ro 
 
 ## Real updates
 
-`corpus/fetch.sh` and `corpus/run.py` run the program over the history of public repositories. The lists are `corpus/repos.txt`, `corpus/repos-held-out.txt` and `corpus/repos-git.txt`.
+`corpus/fetch.sh` and `corpus/run.py` run the program over the history of public repositories. The lists are `corpus/repos.txt`, `corpus/repos-held-out.txt`, `corpus/repos-git.txt` and `corpus/repos-blind.txt` (the lock files of an independent review).

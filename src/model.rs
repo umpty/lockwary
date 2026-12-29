@@ -214,6 +214,18 @@ pub(crate) struct Pkg {
 }
 
 impl Pkg {
+    /// Something that proves what was fetched: a checksum, the hash of a
+    /// file, or a full commit in the address of an archive.
+    pub(crate) fn proven(&self) -> bool {
+        !self.hashes.is_empty()
+            || self.files.iter().any(|file| file.hash.is_some())
+            || (self.source.kind == Kind::Archive && self.commit.is_some())
+    }
+
+    pub(crate) fn hashed(&self) -> bool {
+        !self.hashes.is_empty() || self.files.iter().any(|file| file.hash.is_some())
+    }
+
     pub(crate) fn new(name: impl Into<String>, version: impl Into<String>, line: u32) -> Self {
         Pkg {
             name: name.into(),
