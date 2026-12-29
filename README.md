@@ -153,42 +153,9 @@ It does not look for known holes or malware, does not look at the age of a versi
 
 lockfile-lint checks one state of an npm or Yarn file against a list of allowed hosts, https, and the name in an address. lockwary does the same for the name and for https, and compares two states, which lockfile-lint does not. lockdelta lists what was added, removed and updated, and does not say that the same version came from another address or with another checksum. pnpm 12 itself refuses an address that is not the registry's own, when it installs; lockwary tells it before. The advisory databases (osv-scanner and the like) answer a different question: what is known to be wrong.
 
-### Real updates
-
-Four lists of public repositories are in `corpus/`. Each pair is two neighbouring versions of one lock file in the history of a repository, and every pair was run through the program as it is at commit `cc5f382`. "Read in full" means exit code 0: nothing that an update cannot explain and nothing left unread. Pairs that were not read in full are counted apart.
-
-| List | Repositories | Pairs | Read in full | STRONG | Not read in full |
-|---|---|---|---|---|---|
-| `corpus/repos.txt` (npm, pnpm 9 and 12, Yarn 1, 8 and 10, Composer, Poetry, uv, Cargo) | 45 | 1,111 | 1,103 | 3 | 5 |
-| `corpus/repos-held-out.txt` (the same kinds) | 26 | 640 | 640 | 0 | 0 |
-| `corpus/repos-git.txt` (Cargo workspaces with git dependencies, pnpm 12, uv, Composer, Yarn) | 8 | 160 | 160 | 0 | 0 |
-| `corpus/repos-blind.txt` (27 lock files that an independent review chose, last 12 versions each) | 24 | 300 | 298 | 2 | 0 |
-
-Together 2,211 pairs from 101 repositories and 48,482 ordinary changes of packages. The 3 pairs with STRONG in the first list are real events and not ordinary updates: a Poetry file of a repository that loses the checksums of packages in two commits (`colorama = []`), and a commit that puts 111 addresses in one `package-lock.json` on an internal package feed. The 2 in the fourth list are updates of one library that move a git package of a third project to another revision: the project's own files do not ask for it, so the program says so (issue 12 asks for a quieter line). The 5 pairs not read in full are pnpm 12 entries of a form that is not known yet (issue 9). In 37 pairs the manifests of workspace members were not in the local copy of the history, and the report says so for each of them.
-
-The first three lists were looked at while the rules were made and repaired. The fourth was made by a reviewer and was first used only after the rules were repaired once, so it was a blind test for that version; it is not any more. The files that were made for this repository by the real tools (Yarn 1, pnpm 9 and 10, Composer) are in `tests/real/`. An earlier version of the program gave exit code 0 for pnpm 12 pairs of which it had read only the first of two documents, so a number from it would have been wrong. A repository with two lock files in a list needs a directory of its own for each. To run it again:
-
-```sh
-corpus/fetch.sh /tmp/corpus/a OWNER/NAME LOCKFILE
-python3 corpus/run.py $(command -v lockwary) /tmp/corpus/a corpus/repos.txt /tmp/corpus/a.json
-```
-
-
 ### Speed and memory
 
-On a GitHub worker (ubuntu-latest), `cargo bench` gives a start time of 1.2 ms at the 99th percentile of 200 runs, and 352 ms and 143 MiB for two `package-lock.json` files of 20,000 packages. In a container with 2 CPUs and 2 GB, on Linux, with generated files, the largest resident memory of one run on two files was:
-
-| Two files of | Memory | Time |
-|---|---|---|
-| 20,000 packages (4 MiB each) | 128 MiB | 0.4 s |
-| 100,000 packages (21 MiB each) | 697 MiB | 2.4 s |
-| 2.9 million values, JSON at the limit (64 MiB each) | 462 MiB | 1.3 s |
-| `poetry.lock`, 100,000 files (10 MiB each, at the limit for TOML) | 270 MiB | 0.6 s |
-| `Cargo.lock`, 55,000 packages (10 MiB each) | 338 MiB | 0.8 s |
-| `pnpm-lock.yaml`, 1 million anchors (19 MiB each) | 608 MiB | 4.7 s |
-
-Files within the limits stayed under 700 MiB in these cases, and the limits (64 MiB, 12 MiB for TOML, 3 million values, depth 100) stop what is larger with exit code 5. The tests of these cases are `#[ignore]` and run in a container, see [CONTRIBUTING.md](CONTRIBUTING.md).
-
+Large lock files are compared in a few seconds with under 700 MiB of memory. Files above the limits (64 MiB, 12 MiB for TOML, 3 million values, depth 100) are refused with exit code 5.
 
 ## Development
 
