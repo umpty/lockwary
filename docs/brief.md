@@ -30,7 +30,7 @@ Two tools were run in a container (node 22) on the same pair of `package-lock.js
 ## What makes this one worth using
 
 1. It compares two states of a lock file, offline, in nine formats (npm, pnpm, yarn 1 and later, Composer, Poetry, uv, pylock.toml, Cargo), and says which changes an ordinary update cannot explain, with the line. The same version with another checksum or another source is found, which lockdelta (the only one that compares) does not say.
-2. It does not cry wolf. Over 1,111 real updates of lock files from the history of 45 public repositories it gave STRONG on 1 pair (111 addresses at an internal feed), and over 640 more from 26 repositories that were not used to make the rules, on 2 pairs (a package that switches between two forks). The tool says in each report what it could not look at.
+2. It does not cry wolf. Over 1,911 pairs of neighbouring versions of lock files from the history of 76 public repositories it gave STRONG on 5 pairs, each of them a real event (checksums lost, 111 addresses at an internal feed, a package that switches between two forks), and counts the pairs that it did not read in full apart. The numbers and the commands are in the README. The tool says in each report what it could not look at.
 
 ## Stack
 
@@ -65,7 +65,7 @@ On an Apple M4 Max, measured with the machine quiet, by `cargo bench`.
 | Budget | Target | Measured by |
 |---|---|---|
 | Start, 99th percentile of 200 runs of `--version` | under 50 ms | `benches/budgets.rs` |
-| Two states of a `package-lock.json` of 20,000 packages | under 2 s | `benches/budgets.rs` |
+| Two states of a `package-lock.json` of 20,000 packages | under 2 s | `benches/budgets.rs`, on a GitHub worker |
 | Resident memory for the same | under 300 MB | `benches/budgets.rs` |
 
 ## Entry points
@@ -98,7 +98,7 @@ Out of scope: a lock file that lies about itself in ways the manager would also 
 ## Done
 
 - Each format and each kind of change in the table of tampered files is found, and an ordinary update of every format gives nothing. (`tests/cli/formats.rs`, `tests/cli/ordinary.rs`)
-- Over the real updates of 45 public repositories no ordinary update gives STRONG. (`corpus/run.py`)
+- Over the real updates of the three lists in `corpus/` no ordinary update gives STRONG, and the pairs that are not read in full are counted apart. (`corpus/run.py`)
 - Every damaged, unknown, over-limit and half-read file gives exit 3, 4, 5 or 6 on either side. (`tests/cli/hostile.rs`, `tests/cli/repairs.rs`)
 - No login, token or control character reaches any output. (`tests/cli/hostile.rs`)
 - A change that accepts its own finding is not believed. (`tests/cli/accept.rs`)

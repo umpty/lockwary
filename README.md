@@ -155,11 +155,39 @@ lockfile-lint checks one state of an npm or Yarn file against a list of allowed 
 
 ### Real updates
 
-@REAL@
+Three lists of public repositories are in `corpus/`. Each pair is two neighbouring versions of one lock file in the history of a repository, and every pair was run through the program as it is at commit `f07a481`. "Read in full" means exit code 0: nothing that an update cannot explain and nothing left unread. Pairs that were not read in full are counted apart.
+
+| List | Repositories | Pairs | Read in full | STRONG | Not read in full |
+|---|---|---|---|---|---|
+| `corpus/repos.txt` (npm, pnpm 9 and 12, Yarn 1, 8 and 10, Composer, Poetry, uv, Cargo) | 45 | 1,111 | 1,103 | 3 | 5 |
+| `corpus/repos-held-out.txt` (the same kinds) | 26 | 640 | 638 | 2 | 0 |
+| `corpus/repos-git.txt` (Cargo workspaces with git dependencies, pnpm 12, uv, Composer, Yarn) | 8 | 160 | 160 | 0 | 0 |
+
+Together 1,911 pairs from 76 repositories (three are in two lists) and 34,906 ordinary changes of packages. The 5 pairs with STRONG are real events and not ordinary updates: a Poetry file of a repository that loses the checksums of three packages in two commits (`colorama = []`), a commit that puts 111 addresses in one `package-lock.json` on an internal package feed, and one Composer package that changes between two forks of its repository in two merge commits. The 5 pairs not read in full are pnpm 12 entries of a form that is not known yet (issue 9). In 37 pairs the manifests of workspace members were not in the local copy of the history, and the report says so for each of them.
+
+All three lists were looked at while the rules were made and repaired, so none of them is a blind test any more. An earlier version of the program gave exit code 0 for pnpm 12 pairs of which it had read only the first of two documents, so a number from it would have been wrong. To run it again:
+
+```sh
+corpus/fetch.sh /tmp/corpus/a OWNER/NAME LOCKFILE
+python3 corpus/run.py $(command -v lockwary) /tmp/corpus/a corpus/repos.txt /tmp/corpus/a.json
+```
+
 
 ### Speed and memory
 
-@SPEED@
+On a GitHub worker (ubuntu-latest), `cargo bench` gives a start time of 1.2 ms at the 99th percentile of 200 runs, and 352 ms and 143 MiB for two `package-lock.json` files of 20,000 packages. In a container with 2 CPUs and 2 GB, on Linux, with generated files, the largest resident memory of one run on two files was:
+
+| Two files of | Memory | Time |
+|---|---|---|
+| 20,000 packages (4 MiB each) | 128 MiB | 0.4 s |
+| 100,000 packages (21 MiB each) | 697 MiB | 2.4 s |
+| 2.9 million values, JSON at the limit (64 MiB each) | 462 MiB | 1.3 s |
+| `poetry.lock`, 100,000 files (10 MiB each, at the limit for TOML) | 270 MiB | 0.6 s |
+| `Cargo.lock`, 55,000 packages (10 MiB each) | 338 MiB | 0.8 s |
+| `pnpm-lock.yaml`, 1 million anchors (19 MiB each) | 608 MiB | 4.7 s |
+
+Files within the limits stayed under 700 MiB in these cases, and the limits (64 MiB, 12 MiB for TOML, 3 million values, depth 100) stop what is larger with exit code 5. The tests of these cases are `#[ignore]` and run in a container, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 
 ## Development
 
