@@ -8,6 +8,7 @@ use crate::model::{Kind, Lock, Pin, Pkg, Tri, short};
 use crate::value::Oddity;
 
 const MASS_MOVE_LEAST: usize = 3;
+const MAX_SPECS: usize = 2000;
 
 pub(crate) struct Outcome {
     pub(crate) findings: Vec<Finding>,
@@ -265,9 +266,13 @@ impl<'a> Run<'a> {
             } else {
                 self.explained.insert(name.clone());
                 for spec in [before.get(name), after.get(name)].into_iter().flatten() {
-                    self.changed_specs.push(spec.to_lowercase());
+                    if self.changed_specs.len() < MAX_SPECS {
+                        self.changed_specs.push(spec.to_lowercase());
+                    }
                 }
-                if let Some(spec) = after.get(name) {
+                if let Some(spec) = after.get(name)
+                    && self.new_specs.len() < MAX_SPECS
+                {
                     self.new_specs.push(spec.to_lowercase());
                 }
             }
@@ -527,6 +532,10 @@ impl<'a> Run<'a> {
             }
             names.join(" and ").into()
         };
+        let old_asked = earlier
+            .recorded
+            .iter()
+            .any(|old| self.repository_asked(old));
         let mut seen = BTreeSet::new();
         for pkg in now {
             if pkg.source.kind == Kind::Unrecorded {
@@ -554,10 +563,7 @@ impl<'a> Run<'a> {
                 && pkg.source.kind == Kind::Registry;
             if self.explained.contains(&crate::manifest::key(&pkg.name))
                 || self.repository_asked(pkg)
-                || earlier
-                    .recorded
-                    .iter()
-                    .any(|old| self.repository_asked(old))
+                || old_asked
                 || (self.sources_changed && both_registries)
             {
                 self.explained_moves.push(format!(

@@ -183,6 +183,10 @@ impl FileHash {
 }
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what a lock file says of one package"
+)]
 pub(crate) struct Pkg {
     pub(crate) name: String,
     pub(crate) version: String,

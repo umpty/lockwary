@@ -52,6 +52,8 @@ by_format = collections.Counter((row["lock"].rsplit("/", 1)[-1], sort(row)) for 
 for key, count in sorted(by_format.items()):
     print("   ", key[0], count, key[1])
 print("ordinary changes of packages", sum(row["document"].get("ordinary_changes", 0) for row in rows))
+missing = sum(1 for row in rows if any("could not be read" in item for file in row["document"].get("files", []) for item in file.get("not_checked", [])))
+print("pairs where a manifest could not be read", missing)
 print("pairs with a LOOK", sum(1 for row in rows if any(f["severity"] == "LOOK" for f in row["document"].get("findings", []))))
 for row in rows:
     for finding in row["document"].get("findings", []):

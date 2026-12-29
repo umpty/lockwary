@@ -16,14 +16,14 @@ cd "$directory/$name" || exit 0
 git log --first-parent --format=%H -n $((count + 1)) -- "$lock" > "$directory/$name.commits"
 while read -r commit; do
   blob=$(git rev-parse -q --verify "$commit:$lock") || continue
-  git cat-file -e "$blob" 2>/dev/null || echo "missing: $commit"
+  git cat-file -e "$blob" 2>/dev/null < /dev/null || echo "missing: $commit"
   for manifest in package.json composer.json pyproject.toml Cargo.toml; do
-    git cat-file -e "$commit:$manifest" 2>/dev/null
+    git cat-file -e "$commit:$manifest" 2>/dev/null < /dev/null
   done
   case "$lock" in
     Cargo.lock)
       git ls-tree -r --name-only "$commit" | grep -E '(^|/)Cargo\.toml$' | while read -r member; do
-        git cat-file -e "$commit:$member" 2>/dev/null
+        git cat-file -e "$commit:$member" 2>/dev/null < /dev/null
       done
       ;;
   esac
