@@ -802,7 +802,7 @@ mod logins {
                     for piece in [
                         "s3cretA", "s3cretB", "s3cretC", "s3cretD", "s3cr/etE", "etE@", "tokenF9z",
                     ] {
-                        assert!(!text.contains(piece), "{address} {flag}: {piece} in {text}");
+                        assert!(!text.contains(piece), "{flag}: a login shows in the output");
                     }
                 }
             }
