@@ -262,7 +262,7 @@ impl<'a> Run<'a> {
                 self.sources_changed = true;
             } else {
                 self.explained.insert(name.clone());
-                if let Some(spec) = after.get(name) {
+                for spec in [before.get(name), after.get(name)].into_iter().flatten() {
                     self.changed_specs.push(spec.to_lowercase());
                 }
             }
@@ -549,6 +549,10 @@ impl<'a> Run<'a> {
                 && pkg.source.kind == Kind::Registry;
             if self.explained.contains(&crate::manifest::key(&pkg.name))
                 || self.repository_asked(pkg)
+                || earlier
+                    .recorded
+                    .iter()
+                    .any(|old| self.repository_asked(old))
                 || (self.sources_changed && both_registries)
             {
                 self.explained_moves.push(format!(

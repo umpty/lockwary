@@ -974,3 +974,30 @@ mod false_alarms_found_in_real_projects {
         );
     }
 }
+
+mod from_git_back_to_a_registry {
+    use super::*;
+
+    #[test]
+    fn a_workspace_that_goes_back_to_crates_io_follows_the_manifest() {
+        let lock = |source: &str| {
+            format!(
+                "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\ndependencies = [\"sqlx-core\"]\n\n[[package]]\nname = \"sqlx-core\"\nversion = \"0.9.1\"\nsource = \"{source}\"\n"
+            )
+        };
+        let git = format!(
+            "git+https://github.com/transact-rs/sqlx?rev=1111111#{}",
+            hex('1', 40)
+        );
+        let registry = "registry+https://github.com/rust-lang/crates.io-index";
+        let repo = Repo::new();
+        repo.write("Cargo.lock", &lock(&git));
+        repo.write("Cargo.toml", "[dependencies]\nsqlx = { git = \"https://github.com/transact-rs/sqlx\", rev = \"1111111\" }\n");
+        repo.commit("base");
+        repo.write("Cargo.lock", &lock(registry));
+        repo.write("Cargo.toml", "[dependencies]\nsqlx = \"0.9\"\n");
+        repo.commit("back to the registry");
+        let out = repo.run(&["--json", "HEAD~1..HEAD"]);
+        assert_eq!((out.code, found(&out)), (0, Vec::new()), "{}", out.out);
+    }
+}
