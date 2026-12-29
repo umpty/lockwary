@@ -27,6 +27,7 @@ pub(crate) enum Side {
     Git {
         root: PathBuf,
         files: BTreeMap<String, String>,
+        links: std::collections::BTreeSet<String>,
     },
     Dir {
         root: PathBuf,
@@ -57,13 +58,25 @@ fn git(root: &Path, arguments: &[&str], limit: u64) -> Result<Vec<u8>, String> {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     let mut child = command
         .spawn()
         .map_err(|error| format!("cannot start git: {error}"))?;
     let Some(stdout) = child.stdout.take() else {
         return Err("cannot read from git".into());
     };
+    let stderr = child.stderr.take();
+    let said = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(stderr) = stderr {
+            _ = stderr.take(4096).read_to_end(&mut text);
+        }
+        String::from_utf8_lossy(&text)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_owned()
+    });
     let (done, wait) = mpsc::channel::<()>();
     let child = std::sync::Arc::new(std::sync::Mutex::new(child));
     let watch = std::sync::Arc::clone(&child);
@@ -89,7 +102,14 @@ fn git(root: &Path, arguments: &[&str], limit: u64) -> Result<Vec<u8>, String> {
     read.map_err(|error| format!("cannot read from git: {error}"))?;
     match status {
         Ok(status) if status.success() => Ok(out),
-        Ok(_) => Err("git refused".into()),
+        Ok(_) => {
+            let line = said.join().unwrap_or_default();
+            Err(if line.is_empty() {
+                "git refused".to_owned()
+            } else {
+                format!("git said: {line}")
+            })
+        }
         Err(error) => Err(format!("git: {error}")),
     }
 }
@@ -128,12 +148,17 @@ pub(crate) fn merge_base(root: &Path, one: &str, two: &str) -> Result<String, St
 
 /// The top of the work tree, or the repository itself when it is bare.
 pub(crate) fn repository_root(directory: &Path) -> Result<(PathBuf, bool), String> {
-    let nowhere = || format!("{} is not inside a git repository", directory.display());
-    let bare = git(directory, &["rev-parse", "--is-bare-repository"], 64).map_err(|_| nowhere())?;
+    let nowhere = |why: String| {
+        format!(
+            "{} is not inside a git repository ({why})",
+            directory.display()
+        )
+    };
+    let bare = git(directory, &["rev-parse", "--is-bare-repository"], 64).map_err(nowhere)?;
     if String::from_utf8_lossy(&bare).trim() == "true" {
         return Ok((directory.to_owned(), true));
     }
-    let out = git(directory, &["rev-parse", "--show-toplevel"], 65536).map_err(|_| nowhere())?;
+    let out = git(directory, &["rev-parse", "--show-toplevel"], 65536).map_err(nowhere)?;
     let text = String::from_utf8_lossy(&out);
     Ok((PathBuf::from(text.trim_end_matches('\n')), false))
 }
@@ -146,6 +171,7 @@ impl Side {
             MAX_LISTING,
         )?;
         let mut files = BTreeMap::new();
+        let mut links = std::collections::BTreeSet::new();
         for record in out
             .split(|byte| *byte == 0)
             .filter(|record| !record.is_empty())
@@ -164,7 +190,9 @@ impl Side {
                 continue;
             }
             match (mode, kind, object) {
-                (Some("120000"), _, _) => listing.skipped.push(format!("{path}: a symbolic link")),
+                (Some("120000"), _, _) => {
+                    links.insert(path.to_owned());
+                }
                 (Some(_), Some("blob"), Some(object)) => {
                     files.insert(path.to_owned(), object.to_owned());
                 }
@@ -172,6 +200,7 @@ impl Side {
             }
         }
         Ok(Side::Git {
+            links,
             root: root.to_owned(),
             files,
         })
@@ -221,10 +250,24 @@ impl Side {
         }
     }
 
+    /// Files with this name below a directory, for workspaces.
+    pub(crate) fn named_below(&self, directory: &str, name: &str) -> Vec<String> {
+        let wanted = |path: &&String| {
+            let inside = directory.is_empty() || path.starts_with(&format!("{directory}/"));
+            inside && path.rsplit('/').next() == Some(name)
+        };
+        match self {
+            Side::Git { files, .. } => files.keys().filter(wanted).cloned().collect(),
+            Side::Dir { files, .. } => files.iter().filter(wanted).cloned().collect(),
+            Side::One { .. } => Vec::new(),
+        }
+    }
+
     pub(crate) fn lock_files(&self) -> Vec<String> {
         match self {
-            Side::Git { files, .. } => files
+            Side::Git { files, links, .. } => files
                 .keys()
+                .chain(links)
                 .filter(|path| is_lock_file_name(path))
                 .cloned()
                 .collect(),
@@ -248,7 +291,12 @@ impl Side {
 
     pub(crate) fn read(&self, path: &str) -> Fetch {
         match self {
-            Side::Git { root, files } => {
+            Side::Git { root, files, links } => {
+                if links.contains(path) {
+                    return Fetch::Failed(format!(
+                        "{path} is a symbolic link, which is not followed"
+                    ));
+                }
                 let Some(object) = files.get(path) else {
                     return Fetch::Missing;
                 };

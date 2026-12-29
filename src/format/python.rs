@@ -58,12 +58,14 @@ pub(crate) fn parse_poetry(tree: &Tree, manifest: Option<&Value>) -> Result<Lock
     lock.blind
         .push("install scripts: poetry.lock does not record them".into());
     let old_files = metadata.and_then(|metadata| field(metadata, "files"));
+    let mut unread = 0_usize;
     for item in field(root, "package")
         .and_then(Value::list)
         .unwrap_or_default()
     {
         let (Some(name), Some(version)) = (field_text(item, "name"), field_scalar(item, "version"))
         else {
+            unread += 1;
             continue;
         };
         let mut pkg = Pkg::new(normalize(name), version, line_of(item));
@@ -71,10 +73,11 @@ pub(crate) fn parse_poetry(tree: &Tree, manifest: Option<&Value>) -> Result<Lock
         let files = field(item, "files").or_else(|| old_files.and_then(|files| field(files, name)));
         for file in files.and_then(Value::list).unwrap_or_default() {
             if let Some(file_name) = field_text(file, "file") {
-                pkg.files.push(FileHash {
-                    name: file_name.to_owned(),
-                    hash: field_text(file, "hash").and_then(hash_of),
-                });
+                pkg.files.push(FileHash::new(
+                    file_name.to_owned(),
+                    field_text(file, "hash").and_then(hash_of),
+                    None,
+                ));
             }
         }
         pkg.requires = names(field(item, "dependencies"))
@@ -84,6 +87,7 @@ pub(crate) fn parse_poetry(tree: &Tree, manifest: Option<&Value>) -> Result<Lock
         lock.pkgs.push(pkg);
     }
     lock.wanted = wanted_from_pyproject(manifest, &mut lock.blind);
+    left_out(&mut lock, unread);
     Ok(lock)
 }
 
@@ -114,6 +118,7 @@ pub(crate) fn parse_uv(tree: &Tree) -> Result<Lock, Unreadable> {
         )));
     }
     let mut lock = Lock::default();
+    let mut unread = 0_usize;
     lock.blind
         .push("install scripts: uv.lock does not record them".into());
     let mut wanted = BTreeSet::new();
@@ -122,6 +127,7 @@ pub(crate) fn parse_uv(tree: &Tree) -> Result<Lock, Unreadable> {
         .unwrap_or_default()
     {
         let Some(name) = field_text(item, "name") else {
+            unread += 1;
             continue;
         };
         let source = field(item, "source");
@@ -143,10 +149,11 @@ pub(crate) fn parse_uv(tree: &Tree) -> Result<Lock, Unreadable> {
             else {
                 continue;
             };
-            pkg.files.push(FileHash {
-                name: file_name(address),
-                hash: field_text(piece, "hash").and_then(hash_of),
-            });
+            pkg.files.push(FileHash::new(
+                file_name(address),
+                field_text(piece, "hash").and_then(hash_of),
+                Some(address),
+            ));
         }
         let mut required = names_of_dependencies(field(item, "dependencies"));
         for group in ["optional-dependencies", "dev-dependencies"] {
@@ -161,7 +168,20 @@ pub(crate) fn parse_uv(tree: &Tree) -> Result<Lock, Unreadable> {
         lock.pkgs.push(pkg);
     }
     lock.wanted = Some(wanted);
+    if field(root, "package").is_none() {
+        lock.unread
+            .push("there is no list of packages (package)".into());
+    }
+    left_out(&mut lock, unread);
     Ok(lock)
+}
+
+fn left_out(lock: &mut Lock, count: usize) {
+    if count > 0 {
+        lock.unread.push(format!(
+            "{count} entries without a name or version were not read"
+        ));
+    }
 }
 
 fn names_of_dependencies(list: Option<&Value>) -> Vec<String> {
@@ -183,10 +203,10 @@ fn uv_source(source: Option<&Value>, commit: &mut Option<String>, pin: &mut Pin)
     }
     if let Some(address) = field_text(source, "git").and_then(url::parse) {
         *commit = (!address.fragment.is_empty()).then(|| address.fragment.clone());
-        *pin = if address.query.contains("rev=") || address.query.contains("tag=") {
-            Pin::Fixed
-        } else if address.query.contains("branch=") {
+        *pin = if address.query.contains("branch=") {
             Pin::Moving
+        } else if address.query.contains("rev=") || address.query.contains("tag=") {
+            crate::format::cargo::pin_of(&address.query)
         } else {
             Pin::Unknown
         };
@@ -215,6 +235,11 @@ pub(crate) fn parse_pylock(tree: &Tree, manifest: Option<&Value>) -> Result<Lock
         )));
     }
     let mut lock = Lock::default();
+    let mut unread = 0_usize;
+    if field(root, "packages").is_none() {
+        lock.unread
+            .push("there is no list of packages (packages)".into());
+    }
     lock.blind
         .push("install scripts: pylock.toml does not record them".into());
     for item in field(root, "packages")
@@ -222,6 +247,7 @@ pub(crate) fn parse_pylock(tree: &Tree, manifest: Option<&Value>) -> Result<Lock
         .unwrap_or_default()
     {
         let Some(name) = field_text(item, "name") else {
+            unread += 1;
             continue;
         };
         let version = field_scalar(item, "version").unwrap_or_default();
@@ -237,18 +263,23 @@ pub(crate) fn parse_pylock(tree: &Tree, manifest: Option<&Value>) -> Result<Lock
                 .map(str::to_owned)
                 .or_else(|| field_text(piece, "url").map(file_name))
                 .or_else(|| field_text(piece, "path").map(file_name));
-            let Some(name) = name else { continue };
+            let Some(name) = name else {
+                unread += 1;
+                continue;
+            };
+            let address = field_text(piece, "url");
             let hash = field(piece, "hashes").and_then(Value::map).and_then(|map| {
                 map.entries
                     .iter()
                     .find_map(|entry| hex_hash(&entry.key, entry.value.text()?))
             });
-            pkg.files.push(FileHash { name, hash });
+            pkg.files.push(FileHash::new(name, hash, address));
         }
         pkg.requires = names_of_dependencies(field(item, "dependencies"));
         lock.pkgs.push(pkg);
     }
     lock.wanted = wanted_from_pyproject(manifest, &mut lock.blind);
+    left_out(&mut lock, unread);
     Ok(lock)
 }
 

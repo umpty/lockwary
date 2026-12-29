@@ -1,7 +1,7 @@
 use crate::common::{Repo, json_of, sri};
 use crate::fixtures;
 
-const ENTRY: &str = "[[accept]]\nfile = \"package-lock.json\"\ncheck = \"checksum-changed\"\npackage = \"left-helper\"\nversion = \"1.4.2\"\nafter = \"sha512:0820820820\"\nreason = \"republished by the maintainer\"\nuntil = \"2027-03-01\"\n";
+const ENTRY: &str = "[[accept]]\nfile = \"package-lock.json\"\ncheck = \"checksum-changed\"\npackage = \"left-helper\"\nversion = \"1.4.2\"\nafter = \"sha512:08208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208208\"\nreason = \"republished by the maintainer\"\nuntil = \"2027-03-01\"\n";
 
 fn tampered() -> (Repo, String) {
     let (lock, _) = fixtures::npm();

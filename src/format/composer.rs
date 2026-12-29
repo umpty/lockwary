@@ -31,6 +31,7 @@ pub(crate) fn parse(tree: &Tree, manifest: Option<&Value>) -> Result<Lock, Unrea
     };
     lock.blind
         .push("install scripts: composer.lock does not record them, plugins are looked at".into());
+    let mut skipped = 0_usize;
     for key in ["packages", "packages-dev"] {
         let Some(list) = map.get(key).and_then(Value::list) else {
             if map.get(key).is_some() {
@@ -42,10 +43,16 @@ pub(crate) fn parse(tree: &Tree, manifest: Option<&Value>) -> Result<Lock, Unrea
             continue;
         };
         for item in list {
-            if let Some(pkg) = package(item) {
-                lock.pkgs.push(pkg);
+            match package(item) {
+                Some(pkg) => lock.pkgs.push(pkg),
+                None => skipped += 1,
             }
         }
+    }
+    if skipped > 0 {
+        lock.unread.push(format!(
+            "{skipped} entries without a name or a text version were not read"
+        ));
     }
     if let Some(manifest) = manifest {
         let mut wanted = BTreeSet::new();
@@ -83,8 +90,14 @@ fn package(item: &Value) -> Option<Pkg> {
         (None, Some(source)) => source,
         (None, None) => Source::unrecorded(),
     };
-    if dist.is_none() && source.is_none() {
+    let by_path = [dist, source]
+        .into_iter()
+        .flatten()
+        .any(|part| field_text(part, "type") == Some("path"));
+    if (dist.is_none() && source.is_none()) || by_path {
         pkg.source = Source::local();
+        pkg.pin = Pin::Moving;
+        return Some(pkg);
     }
     let dist_reference = dist.and_then(|dist| field_text(dist, "reference"));
     let source_reference = source.and_then(|source| field_text(source, "reference"));
@@ -127,10 +140,18 @@ fn inconsistency(
         ));
     }
     let address = address?;
+    let forge = url::canonical_host(&address.host) == "github.com"
+        || address.host == "bitbucket.org"
+        || address.host.contains("gitlab");
+    if !forge {
+        return None;
+    }
     let last = address.path.rsplit('/').next().unwrap_or("");
-    let last = last.strip_suffix(".zip").unwrap_or(last);
-    let looks_like_commit = last.len() >= 40 && last.chars().all(|c| c.is_ascii_hexdigit());
-    (looks_like_commit && !last.eq_ignore_ascii_case(source)).then(|| {
+    let last = [".tar.gz", ".tgz", ".zip"]
+        .iter()
+        .find_map(|ending| last.strip_suffix(ending))
+        .unwrap_or(last);
+    (!last.is_empty() && !last.eq_ignore_ascii_case(source)).then(|| {
         format!(
             "the dist address ends in {}, not in the reference {}",
             crate::model::short(last),

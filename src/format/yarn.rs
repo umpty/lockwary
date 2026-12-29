@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::error::Unreadable;
-use crate::format::{add_names, entries, names, npm_source};
+use crate::format::{add_names, entries, names, npm_source, tarball_names_another};
 use crate::model::{Hash, Kind, Lock, Pkg, Source, hex_hash, sri};
 use crate::url;
 use crate::value::{Oddity, Tree, Value, field, field_scalar, field_text};
@@ -19,7 +19,10 @@ pub(crate) fn parse_classic(text: &str, manifest: Option<&Value>) -> Result<Lock
             "no \"# yarn lockfile v1\" line at the top",
         ));
     }
-    let mut lock = Lock::default();
+    let mut lock = Lock {
+        checksummed: true,
+        ..Lock::default()
+    };
     lock.blind
         .push("install scripts: yarn.lock does not record them".into());
     let mut current: Option<Entry> = None;
@@ -150,6 +153,18 @@ fn unquote(text: &str) -> String {
         .replace("\\\"", "\"")
 }
 
+/// For an alias such as `vite-8@npm:vite@8` the name in the registry.
+fn real_name(descriptor: &str, alias: &str) -> String {
+    let Some((_, target)) = descriptor.split_once("@npm:") else {
+        return alias.to_owned();
+    };
+    let from = usize::from(target.starts_with('@'));
+    match target[from..].find('@') {
+        Some(at) => target[..at + from].to_owned(),
+        None => target.to_owned(),
+    }
+}
+
 fn descriptor_name(descriptor: &str) -> &str {
     let from = usize::from(descriptor.starts_with('@'));
     descriptor[from..]
@@ -162,10 +177,14 @@ fn finish(lock: &mut Lock, entry: Option<Entry>) {
         return;
     };
     let Some(first) = entry.descriptors.first() else {
+        lock.unread
+            .push(format!("an entry without a name at line {}", entry.line));
         return;
     };
     let name = descriptor_name(first).to_owned();
     let Some(version) = entry.field("version") else {
+        lock.unread
+            .push(format!("an entry without a version at line {}", entry.line));
         return;
     };
     let mut pkg = Pkg::new(name, version, entry.line);
@@ -175,11 +194,14 @@ fn finish(lock: &mut Lock, entry: Option<Entry>) {
             .map_or("", |(_, fragment)| fragment);
         let (source, commit) = npm_source(resolved);
         pkg.source = source;
-        if pkg.source.kind == Kind::Git {
-            pkg.commit = commit;
-        } else if let Some(hash) = hex_hash("sha1", fragment) {
+        pkg.commit = commit;
+        if pkg.source.kind != Kind::Git
+            && let Some(hash) = hex_hash("sha1", fragment)
+        {
             pkg.hashes.push(hash);
         }
+        let real = real_name(first, &pkg.name);
+        pkg.inconsistent = tarball_names_another(&real, &pkg.version, resolved);
     }
     if let Some(text) = entry.field("integrity") {
         pkg.hashes.extend(sri(text));
@@ -203,20 +225,24 @@ pub(crate) fn parse_berry(tree: &Tree) -> Result<Lock, Unreadable> {
     }
     let mut lock = Lock {
         oddities: tree.oddities.clone(),
+        checksummed: true,
         ..Lock::default()
     };
     lock.blind
         .push("install scripts: yarn.lock does not record them".into());
+    let cache_key = field_scalar(metadata, "cacheKey").unwrap_or_default();
     let mut wanted = BTreeSet::new();
+    let mut skipped = 0_usize;
     for entry in entries(Some(root)) {
         if entry.key == "__metadata" {
             continue;
         }
         let value = &entry.value;
-        let Some(resolution) = field_text(value, "resolution") else {
-            continue;
-        };
-        let Some(version) = field_scalar(value, "version") else {
+        let (Some(resolution), Some(version)) = (
+            field_text(value, "resolution"),
+            field_scalar(value, "version"),
+        ) else {
+            skipped += 1;
             continue;
         };
         let (name, locator) = split_resolution(resolution);
@@ -231,15 +257,29 @@ pub(crate) fn parse_berry(tree: &Tree) -> Result<Lock, Unreadable> {
         }
         if let Some(text) = field_text(value, "checksum") {
             let (key, hex) = text.split_once('/').unwrap_or(("", text));
+            if !key.is_empty() && key != cache_key {
+                lock.contradictions.push((
+                    pkg.name.clone(),
+                    pkg.version.clone(),
+                    entry.line,
+                    "the checksum has another cache key than __metadata".into(),
+                ));
+            }
             let algo = format!("yarn{key}");
             if let Some(hash) = hex_hash(&algo, hex) {
                 pkg.hashes.push(Hash { algo, ..hash });
             }
         }
+        pkg.hash_optional = field(value, "conditions").is_some();
         pkg.requires = required;
         lock.pkgs.push(pkg);
     }
     lock.wanted = Some(wanted);
+    if skipped > 0 {
+        lock.unread.push(format!(
+            "{skipped} entries without a resolution or a version were not read"
+        ));
+    }
     Ok(lock)
 }
 

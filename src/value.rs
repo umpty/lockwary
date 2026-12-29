@@ -13,6 +13,19 @@ pub(crate) enum Value {
 }
 
 const INDEX_FROM: usize = 32;
+const MAX_ODDITIES: usize = 100;
+
+/// Notes an oddity, and stops listing them after a hundred.
+pub(crate) fn note(oddities: &mut Vec<Oddity>, what: String, line: u32) {
+    match oddities.len().cmp(&MAX_ODDITIES) {
+        std::cmp::Ordering::Less => oddities.push(Oddity { what, line }),
+        std::cmp::Ordering::Equal => oddities.push(Oddity {
+            what: "more of these follow and are not listed".into(),
+            line,
+        }),
+        std::cmp::Ordering::Greater => {}
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Map {
@@ -40,6 +53,8 @@ pub(crate) struct Oddity {
 #[derive(Debug)]
 pub(crate) struct Tree {
     pub(crate) root: Value,
+    /// Further YAML documents, which the managers may read as well.
+    pub(crate) documents: Vec<Value>,
     pub(crate) oddities: Vec<Oddity>,
 }
 
@@ -76,11 +91,11 @@ impl Map {
         line: u32,
         oddities: &mut Vec<Oddity>,
     ) {
-        if self.position(&key).is_some() {
-            oddities.push(Oddity {
-                what: format!("key \"{key}\" twice"),
-                line,
-            });
+        if let Some(at) = self.position(&key) {
+            note(oddities, format!("key \"{key}\" twice"), line);
+            self.entries[at].value = value;
+            self.entries[at].line = line;
+            return;
         }
         if self.index.is_none() && self.entries.len() >= INDEX_FROM {
             let mut index = HashMap::with_capacity(self.entries.len() * 2);

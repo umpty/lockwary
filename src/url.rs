@@ -88,44 +88,91 @@ pub(crate) fn canonical_host(host: &str) -> &str {
     }
 }
 
-/// Hides logins and query values in every address inside a text.
+/// Hides logins and query values in every address inside a text: behind
+/// another address, percent-encoded, without a scheme, with a slash in the
+/// password.
 pub(crate) fn mask(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let (before, after) = rest.split_at(at + 3);
-        out.push_str(before);
-        let end = after
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'))
-            .unwrap_or(after.len());
-        let (address, tail) = after.split_at(end);
-        out.push_str(&mask_address(address));
-        rest = tail;
+    let mut token = String::new();
+    let flush = |token: &mut String, out: &mut String| {
+        if !token.is_empty() {
+            out.push_str(&mask_token(token));
+            token.clear();
+        }
+    };
+    for character in text.chars() {
+        if character.is_whitespace() || matches!(character, '"' | '\'' | '<' | '>' | '`') {
+            flush(&mut token, &mut out);
+            out.push(character);
+        } else {
+            token.push(character);
+        }
+    }
+    flush(&mut token, &mut out);
+    out
+}
+
+fn mask_token(token: &str) -> String {
+    let plain = mask_plain(token);
+    if !token.contains('%') {
+        return plain;
+    }
+    let decoded = decode(token);
+    let masked = mask_plain(&decoded);
+    if masked == decoded { plain } else { masked }
+}
+
+fn decode(token: &str) -> String {
+    let mut out = String::with_capacity(token.len());
+    let mut rest = token;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let hit = ["%40", "%3a", "%3A", "%2f", "%2F"]
+            .iter()
+            .find(|code| tail.starts_with(**code));
+        if let Some(code) = hit {
+            out.push(match code.to_ascii_lowercase().as_str() {
+                "%40" => '@',
+                "%3a" => ':',
+                _ => '/',
+            });
+            rest = &tail[3..];
+        } else {
+            out.push('%');
+            rest = &tail[1..];
+        }
     }
     out.push_str(rest);
     out
 }
 
-fn mask_address(address: &str) -> String {
-    let authority_end = address.find(['/', '?', '#']).unwrap_or(address.len());
-    let (authority, after) = address.split_at(authority_end);
-    let authority = match authority.rsplit_once('@') {
-        Some(("git", host)) => format!("git@{host}"),
-        Some((_, host)) => format!("***@{host}"),
-        None => authority.to_owned(),
-    };
-    let (path, fragment) = match after.split_once('#') {
-        Some((path, fragment)) => (path, Some(fragment)),
-        None => (after, None),
-    };
-    let path = match path.split_once('?') {
-        Some((path, _)) => format!("{path}?*"),
-        None => path.to_owned(),
-    };
-    match fragment {
-        Some(fragment) => format!("{authority}{path}#{fragment}"),
-        None => format!("{authority}{path}"),
+fn mask_plain(token: &str) -> String {
+    let mut text = token.to_owned();
+    let mut from = 0;
+    while let Some(found) = text[from..].find('@') {
+        let at = from + found;
+        let before = &text[..at];
+        let login_start = before.rfind("//").map_or(0, |slash| slash + 2);
+        let login = &text[login_start..at];
+        let previous_is_slash = before.ends_with('/');
+        let after_scheme = text[..login_start].ends_with("://");
+        if !previous_is_slash && (login.contains(':') || (after_scheme && login != "git")) {
+            text.replace_range(login_start..at, "***");
+            from = login_start + 4;
+        } else {
+            from = at + 1;
+        }
     }
+    if text.contains("://")
+        && let Some(query) = text.find('?')
+    {
+        let end = text[query..]
+            .find('#')
+            .map_or(text.len(), |hash| query + hash);
+        text.replace_range(query + 1..end, "*");
+    }
+    text
 }
 
 #[cfg(test)]

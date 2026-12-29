@@ -1,7 +1,7 @@
 use saphyr_parser::{Event, Parser};
 
 use crate::error::Unreadable;
-use crate::value::{Map, Oddity, Tree, Value};
+use crate::value::{Map, Oddity, Tree, Value, note};
 
 const MAX_DEPTH: usize = 100;
 
@@ -19,7 +19,7 @@ enum Frame {
 pub(crate) fn parse(text: &str) -> Result<Tree, Unreadable> {
     let mut oddities = Vec::new();
     let mut stack: Vec<Frame> = Vec::new();
-    let mut root: Option<Value> = None;
+    let mut roots: Vec<Value> = Vec::new();
     let mut documents = 0_u32;
     let mut events = 0_usize;
     for item in Parser::new_from_str(text) {
@@ -32,28 +32,22 @@ pub(crate) fn parse(text: &str) -> Result<Tree, Unreadable> {
         let line = u32::try_from(span.start.line()).unwrap_or(0);
         events += 1;
         if events > crate::json::MAX_VALUES {
-            return Err(Unreadable::limit("more than 4 million values"));
+            return Err(Unreadable::limit("more than 3 million values"));
         }
         let finished = match event {
             Event::DocumentStart(_) => {
                 documents += 1;
                 if documents > 1 {
-                    oddities.push(Oddity {
-                        what: "a second YAML document".into(),
-                        line,
-                    });
+                    note(&mut oddities, "a second YAML document".into(), line);
                 }
                 None
             }
             Event::Alias(_) => {
-                oddities.push(Oddity {
-                    what: "a YAML alias".into(),
-                    line,
-                });
+                note(&mut oddities, "a YAML alias".into(), line);
                 Some(Value::Null)
             }
             Event::Scalar(value, style, anchor, tag) => {
-                note(&mut oddities, anchor != 0, tag.is_some(), line);
+                marks(&mut oddities, anchor != 0, tag.is_some(), line);
                 let empty_plain =
                     value.is_empty() && matches!(style, saphyr_parser::ScalarStyle::Plain);
                 Some(if empty_plain {
@@ -63,12 +57,12 @@ pub(crate) fn parse(text: &str) -> Result<Tree, Unreadable> {
                 })
             }
             Event::SequenceStart(anchor, tag) => {
-                note(&mut oddities, anchor != 0, tag.is_some(), line);
+                marks(&mut oddities, anchor != 0, tag.is_some(), line);
                 push(&mut stack, Frame::List(Vec::new()))?;
                 None
             }
             Event::MappingStart(anchor, tag) => {
-                note(&mut oddities, anchor != 0, tag.is_some(), line);
+                marks(&mut oddities, anchor != 0, tag.is_some(), line);
                 let map = Map::new(line);
                 push(&mut stack, Frame::Map { map, key: None })?;
                 None
@@ -84,26 +78,28 @@ pub(crate) fn parse(text: &str) -> Result<Tree, Unreadable> {
             Event::Nothing | Event::StreamStart | Event::StreamEnd | Event::DocumentEnd => None,
         };
         if let Some(value) = finished {
-            place(&mut stack, &mut root, &mut oddities, value, line)?;
+            place(&mut stack, &mut roots, &mut oddities, value, line)?;
         }
     }
-    let root =
-        root.ok_or_else(|| Unreadable::broken_somewhere("the file holds no YAML document"))?;
-    Ok(Tree { root, oddities })
+    if roots.is_empty() {
+        return Err(Unreadable::broken_somewhere(
+            "the file holds no YAML document",
+        ));
+    }
+    let root = roots.remove(0);
+    Ok(Tree {
+        root,
+        documents: roots,
+        oddities,
+    })
 }
 
-fn note(oddities: &mut Vec<Oddity>, anchor: bool, tag: bool, line: u32) {
+fn marks(oddities: &mut Vec<Oddity>, anchor: bool, tag: bool, line: u32) {
     if anchor {
-        oddities.push(Oddity {
-            what: "a YAML anchor".into(),
-            line,
-        });
+        note(oddities, "a YAML anchor".into(), line);
     }
     if tag {
-        oddities.push(Oddity {
-            what: "a YAML tag".into(),
-            line,
-        });
+        note(oddities, "a YAML tag".into(), line);
     }
 }
 
@@ -117,16 +113,14 @@ fn push(stack: &mut Vec<Frame>, frame: Frame) -> Result<(), Unreadable> {
 
 fn place(
     stack: &mut [Frame],
-    root: &mut Option<Value>,
+    roots: &mut Vec<Value>,
     oddities: &mut Vec<Oddity>,
     value: Value,
     line: u32,
 ) -> Result<(), Unreadable> {
     match stack.last_mut() {
         None => {
-            if root.is_none() {
-                *root = Some(value);
-            }
+            roots.push(value);
             Ok(())
         }
         Some(Frame::List(items)) => {

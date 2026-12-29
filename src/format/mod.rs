@@ -68,13 +68,75 @@ pub(crate) fn npm_source(address: &str) -> (Source, Option<String>) {
         }
         if found.scheme == "http" || found.scheme == "https" {
             if kind_of_registry_url(&found) {
-                return (Source::registry(&found.host, found.is_plain_http()), None);
+                let source = Source::registry_at(
+                    &found.host,
+                    feed_prefix(&found.path),
+                    found.is_plain_http(),
+                );
+                return (source, None);
             }
-            return (Source::archive(&found), commit_of(&found.fragment));
+            let commit = commit_of(&found.fragment).or_else(|| commit_in_path(&found.path));
+            return (Source::archive(&found), commit);
         }
         return (Source::archive(&found), None);
     }
     (Source::unrecorded(), None)
+}
+
+/// The path in front of the package name in the address of a tarball.
+fn feed_prefix(path: &str) -> &str {
+    let Some(at) = path.rfind("/-/") else {
+        return "";
+    };
+    let before = &path[..at];
+    let Some((rest, _)) = before.rsplit_once('/') else {
+        return "";
+    };
+    match rest.rsplit_once('/') {
+        Some((more, scope)) if scope.starts_with('@') => more,
+        _ => rest,
+    }
+}
+
+/// A commit that stands as the last part of an address, as GitHub writes it.
+fn commit_in_path(path: &str) -> Option<String> {
+    let last = path.rsplit('/').next()?;
+    let last = ["tar.gz", "tgz", "zip"]
+        .iter()
+        .find_map(|ending| last.strip_suffix(&format!(".{ending}")))
+        .unwrap_or(last);
+    (last.len() >= 40 && last.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| last.to_ascii_lowercase())
+}
+
+/// What lockfile-lint checks, and more: the address of a registry tarball has
+/// to name the package and the version that the entry says it is.
+pub(crate) fn tarball_names_another(name: &str, version: &str, resolved: &str) -> Option<String> {
+    let found = url::parse(resolved.split('#').next().unwrap_or(resolved))?;
+    if !kind_of_registry_url(&found) {
+        return None;
+    }
+    let base = name.rsplit('/').next().unwrap_or(name);
+    let wanted = format!("/{name}/-/{base}-{version}.tgz");
+    if found
+        .path
+        .to_ascii_lowercase()
+        .ends_with(&wanted.to_ascii_lowercase())
+    {
+        return None;
+    }
+    let tail: String = found
+        .path
+        .rsplit('/')
+        .take(3)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("/");
+    Some(format!(
+        "the address names another package or version than {name} {version}: .../{tail}"
+    ))
 }
 
 fn commit_of(fragment: &str) -> Option<String> {
@@ -110,7 +172,29 @@ pub(crate) fn format_of(name: &str, text: &str) -> Option<Format> {
     }
 }
 
+/// Lock files of other tools. They are named, because a change in one is a
+/// change that this program did not look at.
+const UNSUPPORTED: [&str; 12] = [
+    "bun.lock",
+    "bun.lockb",
+    "Pipfile.lock",
+    "pdm.lock",
+    "go.sum",
+    "go.work.sum",
+    "Gemfile.lock",
+    "deno.lock",
+    "gradle.lockfile",
+    "Package.resolved",
+    "packages.lock.json",
+    "pubspec.lock",
+];
+
+pub(crate) fn unsupported(path: &str) -> Option<&'static str> {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    UNSUPPORTED.iter().find(|name| **name == file).copied()
+}
+
 pub(crate) fn is_lock_file_name(name: &str) -> bool {
     let file = name.rsplit('/').next().unwrap_or(name);
-    format_of(file, "").is_some()
+    format_of(file, "").is_some() || unsupported(file).is_some()
 }

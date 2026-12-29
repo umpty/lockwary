@@ -13,7 +13,7 @@ use crate::value::Value;
 use crate::{json, manifest, tomlv, yaml};
 
 const MAX_LOCK_FILES: usize = 5000;
-const MAX_TOML: usize = 32 * 1024 * 1024;
+const MAX_TOML: usize = 12 * 1024 * 1024;
 
 pub(crate) struct Report {
     pub(crate) base: String,
@@ -30,6 +30,8 @@ pub(crate) struct FileReport {
     pub(crate) format: Option<Format>,
     pub(crate) outcome: Outcome,
     pub(crate) blind: Vec<String>,
+    /// What was not read, so that the answer is about part of the file.
+    pub(crate) unread: Vec<String>,
 }
 
 pub(crate) enum Outcome {
@@ -80,6 +82,10 @@ impl Report {
         })
     }
 
+    pub(crate) fn partial(&self) -> bool {
+        self.files.iter().any(|file| !file.unread.is_empty())
+    }
+
     pub(crate) fn over_limit(&self) -> bool {
         self.files.iter().any(|file| {
             matches!(&file.outcome, Outcome::Unreadable(list) if list.iter().any(|(_, error)| matches!(error, Unreadable::Limit { .. })))
@@ -113,12 +119,19 @@ pub(crate) fn judge(setup: &Setup) -> Result<Report, String> {
     paths.extend(setup.head.lock_files());
     let mut skipped = setup.listing.skipped.clone();
     if !setup.only.is_empty() {
-        for wanted in &setup.only {
-            if !paths.contains(wanted) {
-                skipped.push(format!("{wanted}: no such lock file on either side"));
+        let only: Vec<&str> = setup
+            .only
+            .iter()
+            .map(|path| path.strip_prefix("./").unwrap_or(path))
+            .collect();
+        for wanted in &only {
+            if !paths.contains(*wanted) {
+                return Err(format!(
+                    "{wanted} is no lock file on either side, so nothing was looked at"
+                ));
             }
         }
-        paths.retain(|path| setup.only.contains(path));
+        paths.retain(|path| only.contains(&path.as_str()));
     }
     if paths.len() > MAX_LOCK_FILES {
         skipped.push(format!(
@@ -141,6 +154,7 @@ pub(crate) fn judge(setup: &Setup) -> Result<Report, String> {
             None => unchanged += 1,
         }
     }
+    pair_moved(setup, &mut files);
     let mut notes = Vec::new();
     apply_accepts(&mut files, &accepts, &setup.today, &mut notes);
     accept_changed(setup, accept_bytes.as_deref(), &mut files);
@@ -153,6 +167,43 @@ pub(crate) fn judge(setup: &Setup) -> Result<Report, String> {
         notes,
         today: setup.today.clone(),
     })
+}
+
+/// A lock file that goes away while another of the same kind appears in the
+/// same change is one that was moved: compare the two.
+fn pair_moved(setup: &Setup, files: &mut Vec<FileReport>) {
+    let kind = |path: &str| format::format_of(path.rsplit('/').next().unwrap_or(path), "");
+    let removed: Vec<usize> = (0..files.len())
+        .filter(|at| matches!(files[*at].outcome, Outcome::Removed { .. }))
+        .collect();
+    let mut taken = Vec::new();
+    for gone in removed {
+        let Some(kind_gone) = kind(&files[gone].path) else {
+            continue;
+        };
+        let Some(found) = (0..files.len()).find(|at| {
+            matches!(files[*at].outcome, Outcome::New { .. })
+                && !taken.contains(at)
+                && kind(&files[*at].path) == Some(kind_gone)
+        }) else {
+            continue;
+        };
+        let (base_path, head_path) = (files[gone].path.clone(), files[found].path.clone());
+        if let Some(mut report) = file_report_pair(setup, &base_path, &head_path) {
+            report.blind.push(format!(
+                "the lock file moved from {base_path} to {head_path}"
+            ));
+            files[found] = report;
+            taken.push(found);
+            taken.push(gone);
+        }
+    }
+    taken.sort_unstable();
+    for at in taken.into_iter().rev() {
+        if matches!(files[at].outcome, Outcome::Removed { .. }) {
+            files.remove(at);
+        }
+    }
 }
 
 fn load_accepts(setup: &Setup) -> Result<(Vec<Entry>, Option<Vec<u8>>), String> {
@@ -273,6 +324,7 @@ fn accept_changed(setup: &Setup, base_bytes: Option<&[u8]>, files: &mut Vec<File
             ordinary: Vec::new(),
         },
         blind: Vec::new(),
+        unread: Vec::new(),
     });
 }
 
@@ -282,7 +334,15 @@ struct Read {
 }
 
 fn file_report(setup: &Setup, path: &str) -> Option<FileReport> {
-    let before = setup.base.read(path);
+    file_report_pair(setup, path, path)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "every outcome of reading the two sides"
+)]
+fn file_report_pair(setup: &Setup, base_path: &str, path: &str) -> Option<FileReport> {
+    let before = setup.base.read(base_path);
     let after = setup.head.read(path);
     if let (Fetch::Found(old), Fetch::Found(new)) = (&before, &after)
         && old == new
@@ -296,6 +356,7 @@ fn file_report(setup: &Setup, path: &str) -> Option<FileReport> {
                 format: None,
                 outcome: Outcome::Unreadable(vec![(label, Unreadable::limit(why.clone()))]),
                 blind: Vec::new(),
+                unread: Vec::new(),
             });
         }
     }
@@ -309,10 +370,11 @@ fn file_report(setup: &Setup, path: &str) -> Option<FileReport> {
             format: None,
             outcome: Outcome::Failed(why),
             blind: Vec::new(),
+            unread: Vec::new(),
         });
     }
     let old = match &before {
-        Fetch::Found(bytes) => Some(read_lock(&setup.base, path, bytes)),
+        Fetch::Found(bytes) => Some(read_lock(&setup.base, base_path, bytes)),
         _ => None,
     };
     let new = match &after {
@@ -330,6 +392,7 @@ fn file_report(setup: &Setup, path: &str) -> Option<FileReport> {
             return Some(FileReport {
                 path: path.to_owned(),
                 format,
+                unread: unread_of(&old.lock, &new.lock),
                 blind: merge_blind(&new.lock, result.blind),
                 outcome: Outcome::Compared {
                     findings: result.findings,
@@ -347,6 +410,7 @@ fn file_report(setup: &Setup, path: &str) -> Option<FileReport> {
             return Some(FileReport {
                 path: path.to_owned(),
                 format,
+                unread: unread_of(&Lock::default(), &new.lock),
                 blind: merge_blind(
                     &new.lock,
                     vec!["a new lock file: its packages have nothing to be compared with".into()],
@@ -377,7 +441,22 @@ fn file_report(setup: &Setup, path: &str) -> Option<FileReport> {
         format,
         outcome,
         blind: Vec::new(),
+        unread: Vec::new(),
     })
+}
+
+fn unread_of(base: &Lock, head: &Lock) -> Vec<String> {
+    let mut out = Vec::new();
+    for (label, lock) in [("base", base), ("head", head)] {
+        for item in &lock.unread {
+            out.push(format!("{label}: {item}"));
+        }
+        for item in &lock.oddities {
+            out.push(format!("{label}: {} at line {}", item.what, item.line));
+        }
+    }
+    out.truncate(20);
+    out
 }
 
 fn merge_blind(lock: &Lock, mut more: Vec<String>) -> Vec<String> {
@@ -423,7 +502,57 @@ fn manifest_of(side: &Side, lock_path: &str, name: &str) -> Manifest {
     }
 }
 
+/// The `Cargo.toml` of the members of a workspace ask for dependencies too.
+fn add_members(side: &Side, lock_path: &str, lock: &mut Lock) {
+    let directory = lock_path
+        .rsplit_once('/')
+        .map_or("", |(directory, _)| directory);
+    let root = if directory.is_empty() {
+        "Cargo.toml".to_owned()
+    } else {
+        format!("{directory}/Cargo.toml")
+    };
+    let Some(declared) = lock.declared.as_mut() else {
+        return;
+    };
+    let mut unread = 0_usize;
+    for member in side
+        .named_below(directory, "Cargo.toml")
+        .into_iter()
+        .filter(|path| *path != root)
+        .take(200)
+    {
+        let tree = match side.read(&member) {
+            Fetch::Found(bytes) => String::from_utf8(bytes)
+                .ok()
+                .and_then(|text| tomlv::parse(&text).ok()),
+            _ => None,
+        };
+        let Some(tree) = tree else {
+            unread += 1;
+            continue;
+        };
+        for (name, spec) in manifest::declared(Format::Cargo, &tree.root) {
+            let slot = declared.entry(name).or_default();
+            if !slot.is_empty() {
+                slot.push_str(" | ");
+            }
+            slot.push_str(&spec);
+        }
+    }
+    if unread > 0 {
+        lock.blind.push(format!(
+            "{unread} manifests of workspace members could not be read, so revisions and sources that they ask for were not known"
+        ));
+    }
+}
+
 fn read_lock(side: &Side, path: &str, bytes: &[u8]) -> Result<Read, Unreadable> {
+    if let Some(name) = format::unsupported(path) {
+        return Err(Unreadable::unknown(format!(
+            "{name} is a lock file that this program does not support"
+        )));
+    }
     if bytes.len() as u64 > MAX_FILE {
         return Err(Unreadable::limit("larger than the limit of 64 MiB"));
     }
@@ -458,7 +587,7 @@ fn read_lock(side: &Side, path: &str, bytes: &[u8]) -> Result<Read, Unreadable> 
     ) && bytes.len() > MAX_TOML
     {
         return Err(Unreadable::limit(
-            "larger than the limit of 32 MiB for TOML",
+            "larger than the limit of 12 MiB for TOML",
         ));
     }
     let (manifest, unreadable) = match manifest_of(side, path, manifest::file_name(kind)) {
@@ -479,6 +608,9 @@ fn read_lock(side: &Side, path: &str, bytes: &[u8]) -> Result<Read, Unreadable> 
         Format::Cargo => cargo::parse(&tomlv::parse(text)?)?,
     };
     lock.declared = manifest.map(|manifest| manifest::declared(kind, manifest));
+    if kind == Format::Cargo {
+        add_members(side, path, &mut lock);
+    }
     if let Some(why) = unreadable {
         lock.blind.retain(|item| !item.contains("beside it"));
         lock.blind.push(format!(

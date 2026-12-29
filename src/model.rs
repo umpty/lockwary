@@ -86,6 +86,17 @@ impl Source {
         }
     }
 
+    /// A registry with a path in front of the packages: another feed on the
+    /// same host is another source.
+    pub(crate) fn registry_at(host: &str, prefix: &str, plain_http: bool) -> Self {
+        let mut source = Source::registry(host, plain_http);
+        let prefix = prefix.trim_end_matches('/');
+        if !prefix.is_empty() {
+            source.id = format!("{}{prefix}", source.host);
+        }
+        source
+    }
+
     pub(crate) fn registry(host: &str, plain_http: bool) -> Self {
         let host = url::canonical_host(host).to_owned();
         Source {
@@ -153,9 +164,29 @@ impl Hash {
 pub(crate) struct FileHash {
     pub(crate) name: String,
     pub(crate) hash: Option<Hash>,
+    pub(crate) host: String,
+    pub(crate) plain_http: bool,
+}
+
+impl FileHash {
+    pub(crate) fn new(name: String, hash: Option<Hash>, address: Option<&str>) -> Self {
+        let parsed = address.and_then(url::parse);
+        FileHash {
+            name,
+            hash,
+            host: parsed
+                .as_ref()
+                .map_or_else(String::new, |found| found.host.clone()),
+            plain_http: parsed.as_ref().is_some_and(Url::is_plain_http),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what a lock file says of one package"
+)]
 pub(crate) struct Pkg {
     pub(crate) name: String,
     pub(crate) version: String,
@@ -171,6 +202,11 @@ pub(crate) struct Pkg {
     pub(crate) plugin: bool,
     pub(crate) requires: Vec<String>,
     pub(crate) patch: Option<String>,
+    /// A package that may have no checksum: Yarn leaves it out for platforms
+    /// that are not wanted.
+    pub(crate) hash_optional: bool,
+    /// One download for each system, so one version has several checksums.
+    pub(crate) variants: bool,
     /// The entry contradicts itself, in words.
     pub(crate) inconsistent: Option<String>,
     /// Part of the project itself, not something that was fetched.
@@ -194,6 +230,8 @@ impl Pkg {
             requires: Vec::new(),
             patch: None,
             inconsistent: None,
+            hash_optional: false,
+            variants: false,
             own: false,
         }
     }
@@ -209,6 +247,12 @@ pub(crate) struct Lock {
     pub(crate) oddities: Vec<Oddity>,
     /// What this format cannot say, for the report.
     pub(crate) blind: Vec<String>,
+    /// What the format could not read: entries left out, doubled keys.
+    pub(crate) unread: Vec<String>,
+    /// Whether the format keeps a checksum for every fetched package.
+    pub(crate) checksummed: bool,
+    /// Places where the file says two things that cannot both be true.
+    pub(crate) contradictions: Vec<(String, String, u32, String)>,
     /// What the manifest asks for, by name, when there is one.
     pub(crate) declared: Option<std::collections::BTreeMap<String, String>>,
 }

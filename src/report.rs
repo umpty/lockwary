@@ -108,6 +108,9 @@ fn write_file(file: &FileReport, style: &Style, out: &mut impl Write) -> io::Res
         }
         Outcome::Failed(why) => writeln!(out, "  CANNOT READ  {}", clean(why))?,
     }
+    for item in &file.unread {
+        writeln!(out, "  NOT FULLY READ  {}", clean(item))?;
+    }
     for item in &file.blind {
         writeln!(out, "  not checked: {}", clean(item))?;
     }
@@ -197,6 +200,7 @@ fn file_json(file: &FileReport) -> Value {
         "ordinary": match &file.outcome { Outcome::Compared { ordinary, .. } => ordinary.len(), _ => 0 },
         "errors": errors,
         "not_checked": file.blind.iter().map(|item| clean(item)).collect::<Vec<_>>(),
+        "not_fully_read": file.unread.iter().map(|item| clean(item)).collect::<Vec<_>>(),
     })
 }
 
@@ -289,6 +293,9 @@ pub(crate) fn sarif(report: &Report, exit: u8, out: &mut impl Write) -> io::Resu
             }
             _ => {}
         }
+        for item in &file.unread {
+            notifications.push(json!({"level": "error", "message": {"text": format!("{}: not fully read: {}", clean(&file.path), clean(item))}}));
+        }
         for item in &file.blind {
             notifications.push(json!({"level": "note", "message": {"text": format!("{}: not checked: {}", clean(&file.path), clean(item))}}));
         }
@@ -304,7 +311,7 @@ pub(crate) fn sarif(report: &Report, exit: u8, out: &mut impl Write) -> io::Resu
                 "rules": rules,
             }},
             "invocations": [{
-                "executionSuccessful": exit != 3 && exit != 4,
+                "executionSuccessful": !matches!(exit, 3..=6),
                 "exitCode": exit,
                 "toolExecutionNotifications": notifications,
             }],
@@ -319,17 +326,37 @@ fn code(text: &str) -> String {
     format!("`{cleaned}`")
 }
 
+const COMMENT_LIMIT: usize = 60_000;
+
+/// GitHub takes 65,536 characters in a comment.
 pub(crate) fn comment(report: &Report, out: &mut impl Write) -> io::Result<()> {
+    let mut buffer = Vec::new();
+    comment_all(report, &mut buffer)?;
+    let text = String::from_utf8_lossy(&buffer);
+    if text.chars().count() <= COMMENT_LIMIT {
+        return out.write_all(text.as_bytes());
+    }
+    let cut: String = text.chars().take(COMMENT_LIMIT).collect();
+    let cut = cut.rsplit_once('\n').map_or(cut.as_str(), |(head, _)| head);
+    writeln!(out, "{cut}")?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "The rest was cut off, GitHub takes 65,536 characters. `--json` and `--sarif` hold everything."
+    )
+}
+
+fn comment_all(report: &Report, out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "<!-- lockwary -->")?;
     writeln!(out, "### lockwary")?;
     writeln!(out)?;
     let strong = report.count(Severity::Strong);
     let looks = report.count(Severity::Look);
     if strong + looks == 0
-        && !report
-            .files
-            .iter()
-            .any(|file| matches!(file.outcome, Outcome::Unreadable(_) | Outcome::Failed(_)))
+        && !report.files.iter().any(|file| {
+            matches!(file.outcome, Outcome::Unreadable(_) | Outcome::Failed(_))
+                || !file.unread.is_empty()
+        })
     {
         writeln!(
             out,
@@ -345,7 +372,8 @@ pub(crate) fn comment(report: &Report, out: &mut impl Write) -> io::Result<()> {
             Outcome::Compared { findings, .. } | Outcome::New { findings, .. } => findings,
             _ => &[],
         };
-        let trouble = matches!(file.outcome, Outcome::Unreadable(_) | Outcome::Failed(_));
+        let trouble = matches!(file.outcome, Outcome::Unreadable(_) | Outcome::Failed(_))
+            || !file.unread.is_empty();
         if findings.is_empty() && !trouble {
             continue;
         }
@@ -387,6 +415,9 @@ pub(crate) fn comment(report: &Report, out: &mut impl Write) -> io::Result<()> {
         }
         if let Outcome::Failed(why) = &file.outcome {
             writeln!(out, "- CANNOT READ {}", code(why))?;
+        }
+        for item in &file.unread {
+            writeln!(out, "- NOT FULLY READ {}", code(item))?;
         }
     }
     let blind: std::collections::BTreeSet<&String> =

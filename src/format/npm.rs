@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::error::Unreadable;
-use crate::format::{add_names, entries, names, npm_source};
+use crate::format::{add_names, entries, names, npm_source, tarball_names_another};
 use crate::model::{Lock, Pkg, Source, Tri, sri};
 use crate::value::{Tree, Value, field, field_scalar, field_text};
 
@@ -30,6 +30,7 @@ pub(crate) fn parse(tree: &Tree, manifest: Option<&Value>) -> Result<Lock, Unrea
         oddities: tree.oddities.clone(),
         ..Lock::default()
     };
+    lock.checksummed = true;
     let mut wanted = BTreeSet::new();
     let mut have_root = false;
     if version == "1" {
@@ -44,6 +45,9 @@ pub(crate) fn parse(tree: &Tree, manifest: Option<&Value>) -> Result<Lock, Unrea
             ));
         }
         have_root = read_packages(packages, &mut lock, &mut wanted);
+        if version == "2" {
+            check_old_half(field(root, "dependencies"), &mut lock);
+        }
     }
     if have_root {
         lock.wanted = Some(wanted);
@@ -68,6 +72,49 @@ pub(crate) fn parse(tree: &Tree, manifest: Option<&Value>) -> Result<Lock, Unrea
             .push("packages that nothing needs: not looked for, no package.json beside it".into());
     }
     Ok(lock)
+}
+
+/// npm 6 reads the `dependencies` half of a version 2 file, npm 7 and later the
+/// `packages` half. When they disagree, one of them is not what it seems.
+fn check_old_half(old: Option<&Value>, lock: &mut Lock) {
+    let Some(old) = old.filter(|old| old.map().is_some()) else {
+        return;
+    };
+    let mut other = Lock::default();
+    read_v1(Some(old), &mut other, "", 0);
+    let known: BTreeSet<(String, String, Vec<crate::model::Hash>, String)> = lock
+        .pkgs
+        .iter()
+        .map(|pkg| {
+            (
+                pkg.name.clone(),
+                pkg.version.clone(),
+                pkg.hashes.clone(),
+                pkg.source.id.clone(),
+            )
+        })
+        .collect();
+    for pkg in other
+        .pkgs
+        .iter()
+        .filter(|pkg| pkg.source.kind == crate::model::Kind::Registry)
+    {
+        let key = (
+            pkg.name.clone(),
+            pkg.version.clone(),
+            pkg.hashes.clone(),
+            pkg.source.id.clone(),
+        );
+        if !known.contains(&key) {
+            lock.contradictions.push((
+                pkg.name.clone(),
+                pkg.version.clone(),
+                pkg.line,
+                "the dependencies half of the file says another address or checksum than the packages half".into(),
+            ));
+        }
+    }
+    lock.unread.extend(other.unread);
 }
 
 fn name_of(key: &str) -> Option<&str> {
@@ -97,21 +144,20 @@ fn read_packages(packages: Option<&Value>, lock: &mut Lock, wanted: &mut BTreeSe
         };
         let name = field_text(value, "name").unwrap_or(installed).to_owned();
         let link = field(value, "link").is_some_and(Value::is_true);
-        let Some(version) = field_scalar(value, "version") else {
-            if !link {
-                skipped += 1;
-            }
+        let version = field_scalar(value, "version");
+        if version.is_none() && !link {
+            skipped += 1;
             continue;
-        };
-        let mut pkg = Pkg::new(name, version, entry.line);
+        }
+        let mut pkg = Pkg::new(name, version.unwrap_or_else(|| "link".into()), entry.line);
         pkg.place.clone_from(&entry.key);
         if link {
             pkg.source = Source::local();
-            pkg.own = true;
         } else if let Some(resolved) = field_text(value, "resolved") {
             let (source, commit) = npm_source(resolved);
             pkg.source = source;
             pkg.commit = commit;
+            pkg.inconsistent = tarball_names_another(&pkg.name, &pkg.version, resolved);
         }
         if let Some(text) = field_text(value, "integrity") {
             pkg.hashes = sri(text);
@@ -127,9 +173,8 @@ fn read_packages(packages: Option<&Value>, lock: &mut Lock, wanted: &mut BTreeSe
         lock.pkgs.push(pkg);
     }
     if skipped > 0 {
-        lock.blind.push(format!(
-            "{skipped} entries without a version were not compared"
-        ));
+        lock.unread
+            .push(format!("{skipped} entries without a version were not read"));
     }
     have_root
 }
@@ -138,6 +183,8 @@ fn read_v1(dependencies: Option<&Value>, lock: &mut Lock, parent: &str, depth: u
     for entry in entries(dependencies) {
         let value = &entry.value;
         let Some(version) = field_scalar(value, "version") else {
+            lock.unread
+                .push(format!("an entry without a version at line {}", entry.line));
             continue;
         };
         let mut pkg = Pkg::new(entry.key.clone(), version.clone(), entry.line);
@@ -152,6 +199,7 @@ fn read_v1(dependencies: Option<&Value>, lock: &mut Lock, parent: &str, depth: u
             let (source, commit) = npm_source(resolved);
             pkg.source = source;
             pkg.commit = commit;
+            pkg.inconsistent = tarball_names_another(&pkg.name, &pkg.version, resolved);
         }
         if let Some(text) = field_text(value, "integrity") {
             pkg.hashes = sri(text);

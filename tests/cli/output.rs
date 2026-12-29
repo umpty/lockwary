@@ -151,7 +151,7 @@ fn help_version_and_wrong_usage() {
         "--sarif",
         "--comment",
         "--accept",
-        "lockwary origin/main..HEAD",
+        "lockwary origin/main...HEAD",
     ] {
         assert!(out.out.contains(needle), "{needle}");
     }

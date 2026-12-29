@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use crate::common::{lockwary, sri};
+use crate::common::{hex, lockwary, sri};
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -151,9 +151,103 @@ fn more_than_four_million_values_are_refused_before_they_fill_the_memory() {
     let (code, took, out) = run(&big, &big.replace("[1", "[2"));
     assert_eq!(code, 5, "{}", &out[..out.len().min(300)]);
     assert!(
-        out.contains("more than 4 million values"),
+        out.contains("more than 3 million values"),
         "{}",
         &out[..out.len().min(300)]
     );
+    assert!(took < LIMIT, "{took:?}");
+}
+
+fn run_named(name: &str, old: &str, new: &str) -> (i32, Duration, String) {
+    let dir = tempfile::tempdir().expect("directory");
+    for side in ["a", "b"] {
+        std::fs::create_dir_all(dir.path().join(side)).expect("directory");
+    }
+    std::fs::write(dir.path().join("a").join(name), old).expect("file");
+    std::fs::write(dir.path().join("b").join(name), new).expect("file");
+    let start = Instant::now();
+    let old = format!("a/{name}");
+    let new = format!("b/{name}");
+    let out = lockwary(&["--old", &old, "--new", &new], dir.path());
+    (out.code, start.elapsed(), out.out)
+}
+
+#[test]
+#[ignore = "hostile and large input: run in a container with --memory 2g"]
+fn toml_over_the_size_limit_and_toml_with_millions_of_values_are_refused() {
+    let numbers = |count: usize| {
+        format!(
+            "[[package]]\nname = \"a\"\nversion = \"1\"\nlist = [{}1]\n",
+            "1,".repeat(count)
+        )
+    };
+    let (code, took, out) = run_named("Cargo.lock", &numbers(7_000_000), &numbers(7_000_001));
+    assert_eq!(code, 5, "{}", &out[..out.len().min(300)]);
+    assert!(took < LIMIT, "{took:?}");
+    let (code, took, out) = run_named("Cargo.lock", &numbers(4_900_000), &numbers(4_900_001));
+    assert_eq!(code, 5, "{}", &out[..out.len().min(300)]);
+    assert!(
+        out.contains("more than 3 million values"),
+        "{}",
+        &out[..out.len().min(300)]
+    );
+    assert!(took < LIMIT, "{took:?}");
+}
+
+#[test]
+#[ignore = "hostile and large input: run in a container with --memory 2g"]
+fn a_key_that_is_doubled_millions_of_times_stays_small_and_is_not_green() {
+    let doubled = |last: &str| {
+        format!(
+            "{{\"lockfileVersion\": 3, \"packages\": {{}}, {}\"packages\": {last}}}\n",
+            "\"x\": 1, ".repeat(1_400_000)
+        )
+    };
+    let (code, took, out) = run_named("package-lock.json", &doubled("{}"), &doubled("{\"\": {}}"));
+    assert_eq!(code, 6, "{}", &out[..out.len().min(300)]);
+    assert!(out.len() < 20_000, "{} bytes of output", out.len());
+    assert!(took < LIMIT, "{took:?}");
+}
+
+#[test]
+#[ignore = "hostile and large input: run in a container with --memory 2g"]
+fn a_million_anchors_give_a_hundred_lines_and_not_two_hundred_megabytes() {
+    let mut text = String::from("lockfileVersion: '9.0'\n");
+    for n in 0..1_000_000 {
+        _ = writeln!(text, "k{n}: &a{n} x");
+    }
+    let (code, took, out) = run_named("pnpm-lock.yaml", &text, &text.replace("x\n", "y\n"));
+    assert_eq!(code, 6, "{}", &out[..out.len().min(300)]);
+    assert!(out.len() < 100_000, "{} bytes of output", out.len());
+    assert!(took < LIMIT, "{took:?}");
+}
+
+#[test]
+#[ignore = "hostile and large input: run in a container with --memory 2g"]
+fn very_many_files_and_packages_inside_the_limits_fit_in_the_memory() {
+    let mut poetry = String::from("[[package]]\nname = \"a\"\nversion = \"1\"\nfiles = [\n");
+    for n in 0..100_000 {
+        _ = writeln!(
+            poetry,
+            "    {{file = \"f{n}.whl\", hash = \"sha256:{}\"}},",
+            hex('a', 64)
+        );
+    }
+    poetry.push_str("]\n\n[metadata]\nlock-version = \"2.0\"\n");
+    assert!(poetry.len() < 12 * 1024 * 1024, "{}", poetry.len());
+    let (code, took, out) = run_named("poetry.lock", &poetry, &poetry.replace("f1.whl", "g1.whl"));
+    assert_eq!(code, 0, "{}", &out[..out.len().min(300)]);
+    assert!(took < LIMIT, "{took:?}");
+    let mut cargo = String::from("version = 4\n");
+    for n in 0..55_000 {
+        _ = write!(
+            cargo,
+            "\n[[package]]\nname = \"p{n}\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{}\"\n",
+            hex('a', 64)
+        );
+    }
+    assert!(cargo.len() < 12 * 1024 * 1024, "{}", cargo.len());
+    let (code, took, out) = run_named("Cargo.lock", &cargo, &cargo.replace("p1\"", "q1\""));
+    assert_eq!(code, 0, "{}", &out[..out.len().min(300)]);
     assert!(took < LIMIT, "{took:?}");
 }
