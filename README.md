@@ -149,20 +149,17 @@ until = "2027-03-01"
 
 It does not look for known holes or malware, does not look at the age of a version, does not read packages and does not run a package manager or fetch anything. It never writes. The only program it starts is git, to list and show files.
 
+### Compared with other tools
+
+lockfile-lint checks one state of an npm or Yarn file against a list of allowed hosts, https, and the name in an address. lockwary does the same for the name and for https, and compares two states, which lockfile-lint does not. lockdelta lists what was added, removed and updated, and does not say that the same version came from another address or with another checksum. pnpm 12 itself refuses an address that is not the registry's own, when it installs; lockwary tells it before. The advisory databases (osv-scanner and the like) answer a different question: what is known to be wrong.
+
 ### Real updates
 
-The history of 45 public repositories (npm, pnpm, yarn 1, 8 and 10, Composer, Poetry, uv, Cargo) gave 1,111 pairs of neighbouring versions of a lock file and 20,954 ordinary changes of packages. 1,110 of the pairs gave no STRONG. The one that did is a commit in which 111 addresses in the `package-lock.json` of one repository point at an internal package feed. 38 pairs gave a LOOK.
-
-Some rules (the owner of a repository, the manifest) were made while looking at 7 pairs of that set. So a second set of 26 repositories that had never been looked at was run afterwards: 640 pairs, 8,853 ordinary changes. 638 gave no STRONG. The other 2 are one package in a Composer project (`dev-master`) that changes between two forks of the repository in two merge commits. That run also found a false alarm (a copy of a package that went away is not a checksum that was removed) and a Yarn file version (9) that was not known yet; both were repaired and both sets were run again with the program as it is now. The files are in `corpus/`:
-
-```sh
-corpus/fetch.sh /tmp/corpus OWNER/NAME LOCKFILE
-python3 corpus/run.py $(command -v lockwary) /tmp/corpus corpus/repos.txt /tmp/corpus/result.json
-```
+@REAL@
 
 ### Speed and memory
 
-Measured in a container with 2 CPUs and 2 GB, on Linux, with generated files: two `package-lock.json` files of 20,000 packages (4.9 MB each) take 0.4 s and 136 MiB at most. Two files of 100,000 packages (25 MB each) take 2.4 s and 677 MiB. Hostile files stop at the limits: 4.1 million values give exit 5 after 0.8 s and 446 MiB at most. `cargo bench` on a GitHub worker (ubuntu-latest): start time 0.7 ms at the 99th percentile of 200 runs, two files of 20,000 packages in 231 ms (best of 5) with 132 MiB.
+@SPEED@
 
 ## Development
 

@@ -58,13 +58,25 @@ fn git(root: &Path, arguments: &[&str], limit: u64) -> Result<Vec<u8>, String> {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     let mut child = command
         .spawn()
         .map_err(|error| format!("cannot start git: {error}"))?;
     let Some(stdout) = child.stdout.take() else {
         return Err("cannot read from git".into());
     };
+    let stderr = child.stderr.take();
+    let said = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(stderr) = stderr {
+            _ = stderr.take(4096).read_to_end(&mut text);
+        }
+        String::from_utf8_lossy(&text)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_owned()
+    });
     let (done, wait) = mpsc::channel::<()>();
     let child = std::sync::Arc::new(std::sync::Mutex::new(child));
     let watch = std::sync::Arc::clone(&child);
@@ -90,7 +102,14 @@ fn git(root: &Path, arguments: &[&str], limit: u64) -> Result<Vec<u8>, String> {
     read.map_err(|error| format!("cannot read from git: {error}"))?;
     match status {
         Ok(status) if status.success() => Ok(out),
-        Ok(_) => Err("git refused".into()),
+        Ok(_) => {
+            let line = said.join().unwrap_or_default();
+            Err(if line.is_empty() {
+                "git refused".to_owned()
+            } else {
+                format!("git said: {line}")
+            })
+        }
         Err(error) => Err(format!("git: {error}")),
     }
 }
@@ -129,12 +148,17 @@ pub(crate) fn merge_base(root: &Path, one: &str, two: &str) -> Result<String, St
 
 /// The top of the work tree, or the repository itself when it is bare.
 pub(crate) fn repository_root(directory: &Path) -> Result<(PathBuf, bool), String> {
-    let nowhere = || format!("{} is not inside a git repository", directory.display());
-    let bare = git(directory, &["rev-parse", "--is-bare-repository"], 64).map_err(|_| nowhere())?;
+    let nowhere = |why: String| {
+        format!(
+            "{} is not inside a git repository ({why})",
+            directory.display()
+        )
+    };
+    let bare = git(directory, &["rev-parse", "--is-bare-repository"], 64).map_err(nowhere)?;
     if String::from_utf8_lossy(&bare).trim() == "true" {
         return Ok((directory.to_owned(), true));
     }
-    let out = git(directory, &["rev-parse", "--show-toplevel"], 65536).map_err(|_| nowhere())?;
+    let out = git(directory, &["rev-parse", "--show-toplevel"], 65536).map_err(nowhere)?;
     let text = String::from_utf8_lossy(&out);
     Ok((PathBuf::from(text.trim_end_matches('\n')), false))
 }

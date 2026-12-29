@@ -895,6 +895,31 @@ mod false_alarms_found_in_real_projects {
     }
 
     #[test]
+    fn a_workspace_table_with_the_old_revision_in_front_does_not_hide_the_new_one() {
+        let lock = |commit: char| {
+            format!(
+                "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\ndependencies = [\"floem-a\"]\n\n[[package]]\nname = \"floem-a\"\nversion = \"0.3.0\"\nsource = \"git+https://github.com/lapce/floem?rev={c}#{c}\"\n",
+                c = hex(commit, 40)
+            )
+        };
+        let manifest = |commit: char| {
+            format!(
+                "[workspace.dependencies.floem]\ngit = \"https://github.com/lapce/floem\"\nrev = \"{}\"\n",
+                hex(commit, 40)
+            )
+        };
+        let repo = Repo::new();
+        repo.write("Cargo.lock", &lock('1'));
+        repo.write("Cargo.toml", &manifest('1'));
+        repo.commit("base");
+        repo.write("Cargo.lock", &lock('2'));
+        repo.write("Cargo.toml", &manifest('2'));
+        repo.commit("raised");
+        let out = repo.run(&["--json", "HEAD~1..HEAD"]);
+        assert_eq!((out.code, found(&out)), (0, Vec::new()), "{}", out.out);
+    }
+
+    #[test]
     fn yarn_aliases_and_packages_for_platforms_that_are_not_wanted() {
         let lock = "# yarn lockfile v1\n\n\n\"vite-8@npm:vite@8\":\n  version \"8.4.2\"\n  resolved \"https://registry.yarnpkg.com/vite/-/vite-8.4.2.tgz#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n";
         let (code, checks) = verdict("yarn.lock", "# yarn lockfile v1\n\n\n", lock);

@@ -135,6 +135,7 @@ pub(crate) fn compare(file: &str, base: &Lock, head: &Lock) -> Outcome {
         base_names: base.pkgs.iter().map(|pkg| pkg.name.clone()).collect(),
         declared: head.declared.clone().unwrap_or_default(),
         changed_specs: Vec::new(),
+        new_specs: Vec::new(),
         expects_hashes: head.checksummed,
         head_hashed: head.pkgs.iter().any(|pkg| {
             matches!(pkg.source.kind, Kind::Registry | Kind::Archive) && !pkg.hashes.is_empty()
@@ -239,6 +240,7 @@ struct Run<'a> {
     base_names: BTreeSet<String>,
     declared: BTreeMap<String, String>,
     changed_specs: Vec<String>,
+    new_specs: Vec<String>,
     expects_hashes: bool,
     head_hashed: bool,
     base_file_hosts: BTreeSet<String>,
@@ -264,6 +266,9 @@ impl<'a> Run<'a> {
                 self.explained.insert(name.clone());
                 for spec in [before.get(name), after.get(name)].into_iter().flatten() {
                     self.changed_specs.push(spec.to_lowercase());
+                }
+                if let Some(spec) = after.get(name) {
+                    self.new_specs.push(spec.to_lowercase());
                 }
             }
         }
@@ -768,21 +773,19 @@ impl<'a> Run<'a> {
     /// changed in this comparison, and names no other revision than this one.
     fn revision_asked(&self, pkg: &Pkg, commit: &str) -> bool {
         let name = crate::manifest::key(&pkg.name);
-        let spec = if self.explained.contains(&name) {
-            self.declared.get(&name).cloned()
+        let specs: Vec<&String> = if self.explained.contains(&name) {
+            self.declared.get(&name).into_iter().collect()
         } else if self.repository_asked(pkg) {
-            self.changed_specs
+            self.new_specs
                 .iter()
-                .find(|spec| spec.contains(repository_path(pkg)))
-                .cloned()
+                .filter(|spec| spec.contains(repository_path(pkg)))
+                .collect()
         } else {
-            None
-        };
-        let Some(spec) = spec else {
             return false;
         };
-        let ids: Vec<&str> = spec
-            .split(|c: char| !c.is_ascii_alphanumeric())
+        let ids: Vec<&str> = specs
+            .iter()
+            .flat_map(|spec| spec.split(|c: char| !c.is_ascii_alphanumeric()))
             .filter(|word| word.len() >= 7 && word.chars().all(|c| c.is_ascii_hexdigit()))
             .collect();
         ids.is_empty()

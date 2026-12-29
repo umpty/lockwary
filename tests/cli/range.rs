@@ -91,7 +91,11 @@ fn refuses_what_is_not_a_revision_and_what_is_not_a_repository() {
     let nowhere = tempfile::tempdir().expect("directory");
     let out = lockwary(&[], nowhere.path());
     assert_eq!(out.code, 3, "{}", out.err);
-    assert!(out.err.contains("not inside a git repository"));
+    assert!(
+        out.err.contains("not inside a git repository"),
+        "{}",
+        out.err
+    );
 }
 
 #[test]
