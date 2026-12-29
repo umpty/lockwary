@@ -155,17 +155,18 @@ lockfile-lint checks one state of an npm or Yarn file against a list of allowed 
 
 ### Real updates
 
-Three lists of public repositories are in `corpus/`. Each pair is two neighbouring versions of one lock file in the history of a repository, and every pair was run through the program as it is at commit `f07a481`. "Read in full" means exit code 0: nothing that an update cannot explain and nothing left unread. Pairs that were not read in full are counted apart.
+Four lists of public repositories are in `corpus/`. Each pair is two neighbouring versions of one lock file in the history of a repository, and every pair was run through the program as it is at commit `cc5f382`. "Read in full" means exit code 0: nothing that an update cannot explain and nothing left unread. Pairs that were not read in full are counted apart.
 
 | List | Repositories | Pairs | Read in full | STRONG | Not read in full |
 |---|---|---|---|---|---|
 | `corpus/repos.txt` (npm, pnpm 9 and 12, Yarn 1, 8 and 10, Composer, Poetry, uv, Cargo) | 45 | 1,111 | 1,103 | 3 | 5 |
-| `corpus/repos-held-out.txt` (the same kinds) | 26 | 640 | 638 | 2 | 0 |
+| `corpus/repos-held-out.txt` (the same kinds) | 26 | 640 | 640 | 0 | 0 |
 | `corpus/repos-git.txt` (Cargo workspaces with git dependencies, pnpm 12, uv, Composer, Yarn) | 8 | 160 | 160 | 0 | 0 |
+| `corpus/repos-blind.txt` (27 lock files that an independent review chose, last 12 versions each) | 24 | 300 | 298 | 2 | 0 |
 
-Together 1,911 pairs from 76 repositories (three are in two lists) and 34,906 ordinary changes of packages. The 5 pairs with STRONG are real events and not ordinary updates: a Poetry file of a repository that loses the checksums of three packages in two commits (`colorama = []`), a commit that puts 111 addresses in one `package-lock.json` on an internal package feed, and one Composer package that changes between two forks of its repository in two merge commits. The 5 pairs not read in full are pnpm 12 entries of a form that is not known yet (issue 9). In 37 pairs the manifests of workspace members were not in the local copy of the history, and the report says so for each of them.
+Together 2,211 pairs from 101 repositories and 48,482 ordinary changes of packages. The 3 pairs with STRONG in the first list are real events and not ordinary updates: a Poetry file of a repository that loses the checksums of packages in two commits (`colorama = []`), and a commit that puts 111 addresses in one `package-lock.json` on an internal package feed. The 2 in the fourth list are updates of one library that move a git package of a third project to another revision: the project's own files do not ask for it, so the program says so (issue 12 asks for a quieter line). The 5 pairs not read in full are pnpm 12 entries of a form that is not known yet (issue 9). In 37 pairs the manifests of workspace members were not in the local copy of the history, and the report says so for each of them.
 
-All three lists were looked at while the rules were made and repaired, so none of them is a blind test any more. An earlier version of the program gave exit code 0 for pnpm 12 pairs of which it had read only the first of two documents, so a number from it would have been wrong. To run it again:
+The first three lists were looked at while the rules were made and repaired. The fourth was made by a reviewer and was first used only after the rules were repaired once, so it was a blind test for that version; it is not any more. The files that were made for this repository by the real tools (Yarn 1, pnpm 9 and 10, Composer) are in `tests/real/`. An earlier version of the program gave exit code 0 for pnpm 12 pairs of which it had read only the first of two documents, so a number from it would have been wrong. To run it again:
 
 ```sh
 corpus/fetch.sh /tmp/corpus/a OWNER/NAME LOCKFILE
