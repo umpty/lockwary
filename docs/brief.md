@@ -17,20 +17,18 @@ People who review or gate changes to dependencies: maintainers who merge update 
 
 ## Prior art
 
-Two tools were run in a container (node 22) on the same pair of `package-lock.json` files: a package at the same version, with another address (`files.test`) and another checksum.
-
-| Tool | Used or read | Gets right | Gets wrong | We take |
-|---|---|---|---|---|
-| lockfile-lint 5.1.1 | Used | Names the host that is not allowed, and what was expected | One state, so no change and no checksum is ever looked at. npm and yarn only (pnpm is its most wanted issue) | Host against name, as one of the checks |
-| lockdelta 0.1.11 | Used | Compares two git states of a lock file for uv, poetry, pdm, npm, pnpm, yarn, bun, composer | The two states above gave `"total_changes": 0`: same version with another address and checksum is not mentioned, in a file that really changed. Lists added, removed and updated, with no judgement | The idea of comparing two states from git |
-| osv-scanner 2.8.1 | Read | Known holes and known malware, all formats | Only what is known already | Nothing: a different question |
-| Safe Chain 1.5.32, package managers' own age settings | Read | Refuse versions that are too young at installation | Need the network, and say nothing about the change itself | Nothing |
-| Socket, GuardDog 3.2.0 | Read | Look inside the package | A service, or a download of every package | Nothing: reading packages is out of scope |
+| Tool | Gets right | Gets wrong | We take |
+|---|---|---|---|
+| lockfile-lint 5.1.1 | Names the host that is not allowed, and what was expected | One state, so no change and no checksum is ever looked at. npm and yarn only (pnpm is its most wanted issue) | Host against name, as one of the checks |
+| lockdelta 0.1.11 | Compares two git states of a lock file for uv, poetry, pdm, npm, pnpm, yarn, bun, composer | The same version with another address and checksum counts as no change. Lists added, removed and updated, with no judgement | The idea of comparing two states from git |
+| osv-scanner 2.8.1 | Known holes and known malware, all formats | Only what is known already | Nothing: a different question |
+| Safe Chain 1.5.32, package managers' own age settings | Refuse versions that are too young at installation | Need the network, and say nothing about the change itself | Nothing |
+| Socket, GuardDog 3.2.0 | Look inside the package | A service, or a download of every package | Nothing: reading packages is out of scope |
 
 ## What makes this one worth using
 
 1. It compares two states of a lock file, offline, in nine formats (npm, pnpm, yarn 1 and later, Composer, Poetry, uv, pylock.toml, Cargo), and says which changes an ordinary update cannot explain, with the line. The same version with another checksum or another source is found, which lockdelta (the only one that compares) does not say.
-2. It does not cry wolf. Over 1,911 pairs of neighbouring versions of lock files from the history of 76 public repositories it gave STRONG on 5 pairs, each of them a real event (checksums lost, 111 addresses at an internal feed, a package that switches between two forks), and counts the pairs that it did not read in full apart. The numbers and the commands are in the README. The tool says in each report what it could not look at.
+2. It does not cry wolf: an ordinary update gives no STRONG, and each report says what it could not look at.
 
 ## Stack
 
@@ -60,13 +58,11 @@ One command installs and updates it on Linux and macOS, with the umpty installer
 
 ## Budgets
 
-On an Apple M4 Max, measured with the machine quiet, by `cargo bench`.
-
-| Budget | Target | Measured by |
-|---|---|---|
-| Start, 99th percentile of 200 runs of `--version` | under 50 ms | `benches/budgets.rs` |
-| Two states of a `package-lock.json` of 20,000 packages | under 2 s | `benches/budgets.rs`, on a GitHub worker |
-| Resident memory for the same | under 300 MB | `benches/budgets.rs` |
+| Budget | Target |
+|---|---|
+| Start, 99th percentile of 200 runs of `--version` | under 50 ms |
+| Two states of a `package-lock.json` of 20,000 packages | under 2 s |
+| Resident memory for the same | under 300 MB |
 
 ## Entry points
 
@@ -94,15 +90,6 @@ Out of scope: a lock file that lies about itself in ways the manager would also 
 - **Exit codes 3 to 6.** The blueprint has 0, 1 and 3. A damaged file (3), a format it does not know (4), a file over a limit (5) and a file read in part (6) are different faults for a pipeline. 3, 4 and 5 win over findings, a finding wins over 6.
 - **More than `git show`.** Listing the lock files needs `ls-tree` or `ls-files`, pairing a moved lock file uses `diff-tree` for git's own rename information, a range with three dots needs `merge-base`, and revisions are checked with `rev-parse`. All of them only read.
 - **`--json` is one document**, not one object per line: a run is one verdict.
-
-## Done
-
-- Each format and each kind of change in the table of tampered files is found, and an ordinary update of every format gives nothing. (`tests/cli/formats.rs`, `tests/cli/ordinary.rs`)
-- An ordinary update gives no STRONG, and pairs of versions that are not read in full are counted apart. (`corpus/run.py`)
-- Every damaged, unknown, over-limit and half-read file gives exit 3, 4, 5 or 6 on either side. (`tests/cli/hostile.rs`, `tests/cli/repairs.rs`)
-- No login, token or control character reaches any output. (`tests/cli/hostile.rs`)
-- A change that accepts its own finding is not believed. (`tests/cli/accept.rs`)
-- Every option, exit code and JSON field is documented and tested.
 
 ## Where a package comes from
 
