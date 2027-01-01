@@ -98,7 +98,7 @@ Out of scope: a lock file that lies about itself in ways the manager would also 
 ## Done
 
 - Each format and each kind of change in the table of tampered files is found, and an ordinary update of every format gives nothing. (`tests/cli/formats.rs`, `tests/cli/ordinary.rs`)
-- Over the real updates of the four lists in `corpus/` no ordinary update gives STRONG, and the pairs that are not read in full are counted apart. (`corpus/run.py`)
+- An ordinary update gives no STRONG, and pairs of versions that are not read in full are counted apart. (`corpus/run.py`)
 - Every damaged, unknown, over-limit and half-read file gives exit 3, 4, 5 or 6 on either side. (`tests/cli/hostile.rs`, `tests/cli/repairs.rs`)
 - No login, token or control character reaches any output. (`tests/cli/hostile.rs`)
 - A change that accepts its own finding is not believed. (`tests/cli/accept.rs`)

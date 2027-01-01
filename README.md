@@ -62,19 +62,19 @@ STRONG is a change that an ordinary update cannot explain, and gives exit code 1
 
 | Check | | Says |
 |---|---|---|
-| `checksum-changed` | STRONG | The same version, another checksum, another kind of checksum for some packages only, or a weaker one. Also two checksums for one version |
-| `checksum-removed` | STRONG | The checksum is gone, or a new version or package has none while the rest of the file has them. For Python also a file without its hash |
+| `checksum-changed` | STRONG | The same version, another checksum, another kind of checksum for some packages only, or a weaker one. Also two checksums for one version. LOOK when a new version or package has only a weaker kind |
+| `checksum-removed` | STRONG | The checksum or full commit is gone or, at the same version, only a weaker one is left. A new version or package without one while the rest of the file has them, from any server. For Python also a file without its hash |
 | `file-changed` | STRONG | Python: a file with the same name and another checksum |
-| `source-moved` | STRONG | Another host, feed, repository or index than the earlier state. LOOK for a local path, and for another owner of a repository when the version changed or the commit is the same |
+| `source-moved` | STRONG | Another host, feed, repository or index than the earlier state. LOOK for a local path, from a local path to the usual registry, for another owner of a repository when the version changed or the commit is the same, and for a Cargo registry that the project file names |
 | `source-moved-many` | LOOK | Three or more packages, at least four in five of those from one source, that moved to one other with every checksum the same: one line |
 | `insecure-source` | STRONG | Fetched over plain http, new or now |
 | `commit-changed` | STRONG | The same version from git, and another commit, when a tag or a full revision names it. LOOK when it is not known. Ordinary when the manifest changed to that revision in the same comparison |
 | `install-script` | STRONG | The same version, and now an install script. LOOK for a new package, or a new version that gains one |
 | `plugin` | STRONG | Composer: the same version, and now a plugin. LOOK for a new one |
-| `mismatch` | STRONG | An entry that contradicts itself: the address of a registry tarball names another package or version, the address of a Composer zip does not end in its own reference, the two halves of an npm version 2 file disagree, a Yarn checksum has another cache key than `__metadata` |
+| `mismatch` | STRONG | An entry that contradicts itself: the address of a registry tarball names another package or version, the address of a Composer zip from a forge does not carry its own reference, the two halves of an npm version 2 file disagree, a Yarn checksum has another cache key than `__metadata` |
 | `ambiguous` | STRONG | A doubled key, a YAML anchor, alias, tag or second document: a package manager takes one value and this program must not take the other |
 | `file-added` | LOOK | Python: a new file under an old version |
-| `new-host` | LOOK | New packages, or new Python files, from a host that nothing else in the file uses |
+| `new-host` | LOOK | New packages, or new Python files, from a host that nothing else in the file uses, or from a git repository that is new to it, and that the project file does not name |
 | `dependencies-changed` | LOOK | The same version, and now it needs a package that is new to the file |
 | `downgrade` | LOOK | A version older than every version that was there |
 | `unneeded` | LOOK | New packages that nothing asks for |
@@ -83,7 +83,9 @@ STRONG is a change that an ordinary update cannot explain, and gives exit code 1
 | `setting-changed` | LOOK | pnpm: `overrides`, `patchedDependencies` and other settings that change what is installed |
 | `accept-changed` | LOOK | The change edits the list of accepted findings |
 
-A source that moved is ordinary when the manifest beside the lock file changed what it asks for (`package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml`). Names with a login in an address never show it: `https://bob:secret@host/` is printed as `https://***@host/`.
+A source that moved is ordinary when the project file beside the lock file names the new place (`package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml`), or stops naming the old one and the package comes from the usual registry again. A changed range of versions explains a new version, never a new source. Every combination of old place, new place and checksum is in [docs/brief.md](docs/brief.md#where-a-package-comes-from). Names with a login in an address never show it: `https://bob:secret@host/` is printed as `https://***@host/`.
+
+A lock file that moved is compared with its old self when the two share at least a quarter of their packages, or git sees a rename. When it is not certain which file moved where, up to four candidates are compared and the exit code is 6 or higher.
 
 ### Lock files of other tools
 
@@ -152,27 +154,6 @@ It does not look for known holes or malware, does not look at the age of a versi
 ### Compared with other tools
 
 lockfile-lint checks one state of an npm or Yarn file against a list of allowed hosts, https, and the name in an address. lockwary does the same for the name and for https, and compares two states, which lockfile-lint does not. lockdelta lists what was added, removed and updated, and does not say that the same version came from another address or with another checksum. pnpm 12 itself refuses an address that is not the registry's own, when it installs; lockwary tells it before. The advisory databases (osv-scanner and the like) answer a different question: what is known to be wrong.
-
-### Real updates
-
-Four lists of public repositories are in `corpus/`. Each pair is two neighbouring versions of one lock file in the history of a repository, and every pair was run through the program as it is at commit `cc5f382`. "Read in full" means exit code 0: nothing that an update cannot explain and nothing left unread. Pairs that were not read in full are counted apart.
-
-| List | Repositories | Pairs | Read in full | STRONG | Not read in full |
-|---|---|---|---|---|---|
-| `corpus/repos.txt` (npm, pnpm 9 and 12, Yarn 1, 8 and 10, Composer, Poetry, uv, Cargo) | 45 | 1,111 | 1,103 | 3 | 5 |
-| `corpus/repos-held-out.txt` (the same kinds) | 26 | 640 | 640 | 0 | 0 |
-| `corpus/repos-git.txt` (Cargo workspaces with git dependencies, pnpm 12, uv, Composer, Yarn) | 8 | 160 | 160 | 0 | 0 |
-| `corpus/repos-blind.txt` (27 lock files that an independent review chose, last 12 versions each) | 24 | 300 | 298 | 2 | 0 |
-
-Together 2,211 pairs from 101 repositories and 48,482 ordinary changes of packages. The 3 pairs with STRONG in the first list are real events and not ordinary updates: a Poetry file of a repository that loses the checksums of packages in two commits (`colorama = []`), and a commit that puts 111 addresses in one `package-lock.json` on an internal package feed. The 2 in the fourth list are updates of one library that move a git package of a third project to another revision: the project's own files do not ask for it, so the program says so (issue 12 asks for a quieter line). The 5 pairs not read in full are pnpm 12 entries of a form that is not known yet (issue 9). In 37 pairs the manifests of workspace members were not in the local copy of the history, and the report says so for each of them.
-
-The first three lists were looked at while the rules were made and repaired. The fourth was made by a reviewer and was first used only after the rules were repaired once, so it was a blind test for that version; it is not any more. The files that were made for this repository by the real tools (Yarn 1, pnpm 9 and 10, Composer) are in `tests/real/`. An earlier version of the program gave exit code 0 for pnpm 12 pairs of which it had read only the first of two documents, so a number from it would have been wrong. A repository with two lock files in a list needs a directory of its own for each. To run it again:
-
-```sh
-corpus/fetch.sh /tmp/corpus/a OWNER/NAME LOCKFILE
-python3 corpus/run.py $(command -v lockwary) /tmp/corpus/a corpus/repos.txt /tmp/corpus/a.json
-```
-
 
 ### Speed and memory
 
