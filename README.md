@@ -4,8 +4,6 @@
 
 Shows which changes in a lock file an ordinary update cannot explain, without internet.
 
-Not released yet.
-
 ## Install and update
 
 Linux and macOS:
