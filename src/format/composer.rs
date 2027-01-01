@@ -130,16 +130,16 @@ fn inconsistency(
     source: Option<&str>,
     address: Option<&Url>,
 ) -> Option<String> {
-    let (Some(dist), Some(source)) = (dist, source) else {
-        return None;
-    };
-    if !dist.eq_ignore_ascii_case(source) {
+    if let (Some(dist), Some(source)) = (dist, source)
+        && !dist.eq_ignore_ascii_case(source)
+    {
         return Some(format!(
             "dist reference {} is not the source reference {}",
             crate::model::short(dist),
             crate::model::short(source)
         ));
     }
+    let reference = dist.or(source)?;
     let address = address?;
     let forge = url::canonical_host(&address.host) == "github.com"
         || address.host == "bitbucket.org"
@@ -153,19 +153,24 @@ fn inconsistency(
         .find_map(|ending| last.strip_suffix(ending))
         .unwrap_or(last);
     let last = if address.host.contains("gitlab") && address.path.contains("/repository/archive") {
-        address
+        let Some(sha) = address
             .query
             .split('&')
             .find_map(|pair| pair.strip_prefix("sha="))
-            .unwrap_or(source)
+        else {
+            return Some(
+                "the dist address names no reference, so it gives the newest state".into(),
+            );
+        };
+        sha
     } else {
         last
     };
-    (!last.is_empty() && !last.eq_ignore_ascii_case(source)).then(|| {
+    (!last.is_empty() && !last.eq_ignore_ascii_case(reference)).then(|| {
         format!(
             "the dist address ends in {}, not in the reference {}",
             crate::model::short(last),
-            crate::model::short(source)
+            crate::model::short(reference)
         )
     })
 }

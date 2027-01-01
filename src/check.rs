@@ -169,69 +169,51 @@ pub(crate) fn judge(setup: &Setup) -> Result<Report, String> {
     })
 }
 
+/// Two lock files of which the smaller shares less than one in this many of
+/// its packages with the other are not the same file moved.
+const RELATED_ONE_IN: usize = 4;
+/// Above this many pairs to look at, only git's rename information is used.
+const MOST_PAIRS: usize = 400;
+
 /// A lock file that goes away while another of the same kind appears in the
-/// same change is one that was moved: compare the two. Git's own rename
+/// same change may have been moved: compare the two. Files that share less
+/// than a quarter of their packages are not compared. Git's own rename
 /// information and the contents say which belongs to which; when that is not
-/// certain, every candidate is compared and the answer says so.
+/// certain, up to four candidates are compared and the answer says so.
 fn pair_moved(setup: &Setup, files: &mut Vec<FileReport>) {
-    let kind = |path: &str| format::format_of(path.rsplit('/').next().unwrap_or(path), "");
     let removed: Vec<usize> = (0..files.len())
         .filter(|at| matches!(files[*at].outcome, Outcome::Removed { .. }))
         .collect();
-    if removed.is_empty() {
+    let added: Vec<usize> = (0..files.len())
+        .filter(|at| matches!(files[*at].outcome, Outcome::New { .. }))
+        .collect();
+    if removed.is_empty() || added.is_empty() {
         return;
     }
     let renames = setup.base.renames(&setup.head);
+    let was_renamed = |from: &str, to: &str| renames.iter().any(|(a, b)| a == from && b == to);
+    let possible = possible_moves(setup, files, &removed, &added, &was_renamed);
     let mut taken = Vec::new();
     let mut extra = Vec::new();
-    for gone in &removed {
-        let gone = *gone;
-        let Some(kind_gone) = kind(&files[gone].path) else {
+    for (gone, scored) in removed.iter().zip(&possible) {
+        let Some(best) = scored.first().copied() else {
             continue;
         };
-        let candidates: Vec<usize> = (0..files.len())
-            .filter(|at| {
-                matches!(files[*at].outcome, Outcome::New { .. })
-                    && kind(&files[*at].path) == Some(kind_gone)
-            })
-            .collect();
-        if candidates.is_empty() {
-            continue;
-        }
-        let base_path = files[gone].path.clone();
-        let rivals = removed
+        let base_path = files[*gone].path.clone();
+        let rivals = possible
             .iter()
-            .filter(|at| kind(&files[**at].path) == Some(kind_gone))
+            .filter(|other| other.iter().any(|(_, at)| *at == best.1))
             .count();
-        let mut scored: Vec<(usize, usize)> = candidates
-            .iter()
-            .map(|at| {
-                let shared = if removed.len() * candidates.len() > 400 {
-                    0
-                } else {
-                    overlap(setup, &base_path, &files[*at].path)
-                };
-                (shared, *at)
-            })
-            .collect();
-        scored.sort_by(|a, b| b.cmp(a));
-        let hinted = scored.iter().find(|(_, at)| {
-            renames
-                .iter()
-                .any(|(from, to)| *from == base_path && *to == files[*at].path)
-        });
-        let best = scored[0];
-        let sure = match hinted {
-            Some(hint) => hint.1 == best.1 && scored.get(1).is_none_or(|next| next.0 < best.0),
-            None => candidates.len() == 1 && rivals == 1,
-        };
-        let chosen: Vec<usize> = if sure {
-            vec![best.1]
+        let clear = scored.get(1).is_none_or(|next| next.0 < best.0);
+        let sure = if was_renamed(&base_path, &files[best.1].path) {
+            clear
         } else {
-            scored.iter().take(4).map(|(_, at)| *at).collect()
+            scored.len() == 1 && rivals == 1
         };
+        let chosen = if sure { 1 } else { 4 };
         let mut first = true;
-        for at in chosen {
+        for (_, at) in scored.iter().take(chosen) {
+            let at = *at;
             let head_path = files[at].path.clone();
             let Some(mut report) = file_report_pair(setup, &base_path, &head_path) else {
                 continue;
@@ -241,7 +223,8 @@ fn pair_moved(setup: &Setup, files: &mut Vec<FileReport>) {
             ));
             if !sure {
                 report.unread.push(format!(
-                    "{base_path} could have moved to {head_path} or to another lock file: every pair was compared, none is certain"
+                    "{base_path} could have moved to {head_path} or to another lock file, and none is certain ({} candidates, at most four compared)",
+                    scored.len()
                 ));
             }
             if first && !taken.contains(&at) {
@@ -252,7 +235,7 @@ fn pair_moved(setup: &Setup, files: &mut Vec<FileReport>) {
             }
             first = false;
         }
-        taken.push(gone);
+        taken.push(*gone);
     }
     taken.sort_unstable();
     taken.dedup();
@@ -264,21 +247,71 @@ fn pair_moved(setup: &Setup, files: &mut Vec<FileReport>) {
     files.extend(extra);
 }
 
-/// How many distinct lines two lock files share.
-fn overlap(setup: &Setup, base_path: &str, head_path: &str) -> usize {
-    let (Fetch::Found(old), Fetch::Found(new)) =
-        (setup.base.read(base_path), setup.head.read(head_path))
-    else {
-        return 0;
+/// What each removed lock file can have moved to, best first.
+fn possible_moves(
+    setup: &Setup,
+    files: &[FileReport],
+    removed: &[usize],
+    added: &[usize],
+    was_renamed: &dyn Fn(&str, &str) -> bool,
+) -> Vec<Vec<(usize, usize)>> {
+    let kind = |path: &str| format::format_of(path.rsplit('/').next().unwrap_or(path), "");
+    let read_all = removed.len() * added.len() <= MOST_PAIRS;
+    let names = |side: &Side, at: &usize| {
+        read_all
+            .then(|| package_names(side, &files[*at].path))
+            .flatten()
     };
-    let lines = |bytes: &[u8]| -> BTreeSet<String> {
-        String::from_utf8_lossy(bytes)
-            .lines()
-            .map(|line| line.trim().to_owned())
-            .filter(|line| line.len() > 2)
-            .collect()
+    let before: Vec<_> = removed.iter().map(|at| names(&setup.base, at)).collect();
+    let after: Vec<_> = added.iter().map(|at| names(&setup.head, at)).collect();
+    let mut possible = Vec::new();
+    for (gone, old) in removed.iter().zip(&before) {
+        let mut scored = Vec::new();
+        for (at, new) in added.iter().zip(&after) {
+            if kind(&files[*gone].path) != kind(&files[*at].path)
+                || kind(&files[*gone].path).is_none()
+            {
+                continue;
+            }
+            let hinted = was_renamed(&files[*gone].path, &files[*at].path);
+            let score = match (old, new) {
+                (Some(old), Some(new)) => {
+                    let shared = old.intersection(new).count();
+                    let smaller = old.len().min(new.len());
+                    if !hinted && shared * RELATED_ONE_IN < smaller {
+                        continue;
+                    }
+                    shared * 2 + usize::from(hinted)
+                }
+                // A file that cannot be read stays a candidate, and so does
+                // every file when there are too many and git has no hint.
+                _ => usize::from(hinted),
+            };
+            scored.push((score, *at));
+        }
+        scored.sort_by(|a, b| b.cmp(a));
+        if !read_all && scored.first().is_some_and(|best| best.0 > 0) {
+            scored.truncate(1);
+        }
+        possible.push(scored);
+    }
+    possible
+}
+
+/// The names of the packages in one lock file, when it can be read.
+fn package_names(side: &Side, path: &str) -> Option<BTreeSet<String>> {
+    let Fetch::Found(bytes) = side.read(path) else {
+        return None;
     };
-    lines(&old).intersection(&lines(&new)).count()
+    let read = read_lock(side, path, &bytes).ok()?;
+    Some(
+        read.lock
+            .pkgs
+            .into_iter()
+            .filter(|pkg| !pkg.own)
+            .map(|pkg| pkg.name)
+            .collect(),
+    )
 }
 
 fn load_accepts(setup: &Setup) -> Result<(Vec<Entry>, Option<Vec<u8>>), String> {

@@ -222,6 +222,31 @@ impl Pkg {
             || (self.source.kind == Kind::Archive && self.commit.is_some())
     }
 
+    /// How strong the proof of what is installed is: 2 for a strong checksum
+    /// or a full commit, 1 for a weaker checksum, 0 for none.
+    pub(crate) fn strength(&self) -> u8 {
+        let commit = matches!(self.source.kind, Kind::Git | Kind::Archive)
+            && self
+                .commit
+                .as_ref()
+                .is_some_and(|commit| commit.len() >= 40);
+        let of = |algo: &str| {
+            let strong = matches!(algo, "sha256" | "sha384" | "sha512") || algo.starts_with("yarn");
+            if strong { 2 } else { 1 }
+        };
+        let hashes = self.hashes.iter().map(|hash| of(&hash.algo));
+        let files = self
+            .files
+            .iter()
+            .filter_map(|file| file.hash.as_ref())
+            .map(|hash| of(&hash.algo));
+        hashes
+            .chain(files)
+            .chain(commit.then_some(2))
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(crate) fn hashed(&self) -> bool {
         !self.hashes.is_empty() || self.files.iter().any(|file| file.hash.is_some())
     }

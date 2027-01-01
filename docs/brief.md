@@ -103,3 +103,87 @@ Out of scope: a lock file that lies about itself in ways the manager would also 
 - No login, token or control character reaches any output. (`tests/cli/hostile.rs`)
 - A change that accepts its own finding is not believed. (`tests/cli/accept.rs`)
 - Every option, exit code and JSON field is documented and tested.
+
+## Where a package comes from
+
+Every combination of the place a package came from, the place it comes from now, what happened to its checksum, and whether the project file names the new place. A cell holds the verdict (`O` ordinary, `H` hint, `S` STRONG) and the number of its reason. Where two verdicts stand, the first is for a place that the project file names and the second for one it does not. `-` is a combination that cannot happen.
+
+- registry: the usual registry of the format. listed: another server that the project file names. unlisted: a server that it does not name and that the file did not use for this package. commit and branch: a git repository pinned to a commit, or following a branch. local: a path. none: the package was not there.
+- In a row and column of the same name (listed to listed, commit to commit), the column is another server or repository of that kind.
+- A full git commit counts as a checksum of the strong kind, as do sha256, sha384, sha512 and the checksums of Yarn. sha1 and md5 are weaker.
+- A checksum that changed at the same version is STRONG wherever the package comes from.
+
+**Checksum kept**
+
+| before \ now | same version | new version | registry | listed | unlisted | commit | branch | local | removed |
+|---|---|---|---|---|---|---|---|---|---|
+| registry | O1 | O1 | - | O8 / S9 | S6 | O8 / S9 | O8 / S9 | - | O2 |
+| listed | O1 | O1 | O8 / S9 | O8 / S9 | S6 | O8 / S9 | O8 / S9 | - | O2 |
+| unlisted | O1 | O1 | S9 / S9 | O8 / S9 | S6 | O8 / S9 | O8 / S9 | - | O2 |
+| commit | O1 | O1 | O8 / S9 | O8 / S9 | S6 | O8 / H13 | O8 / H13 | - | O2 |
+| branch | O1 | O1 | O8 / S9 | O8 / S9 | S6 | O8 / H13 | O8 / H13 | - | O2 |
+| local | - | - | - | - | - | - | - | - | O2 |
+
+**Checksum new**
+
+| before \ now | same version | new version | registry | listed | unlisted | commit | branch | local | removed |
+|---|---|---|---|---|---|---|---|---|---|
+| registry | O1 | O1 | - | O8 / S9 | S6 | O8 / S9 | O8 / S9 | - | - |
+| listed | O1 | O1 | O8 / S9 | O8 / S9 | S6 | O8 / S9 | O8 / S9 | - | - |
+| unlisted | O1 | O1 | S9 / S9 | O8 / S9 | S6 | O8 / S9 | O8 / S9 | - | - |
+| local | - | - | O8 / H12 | O8 / S9 | S6 | O8 / S9 | O8 / S9 | - | - |
+| none | - | - | O14 / O14 | O8 / H7 | H7 | O8 / H7 | O8 / H7 | - | - |
+
+**Checksum weaker**
+
+| before \ now | same version | new version | registry | listed | unlisted | commit | branch | local | removed |
+|---|---|---|---|---|---|---|---|---|---|
+| registry | S3 | H4 | - | H4 / S9 | S6 | - | - | - | - |
+| listed | S3 | H4 | H4 / S9 | H4 / S9 | S6 | - | - | - | - |
+| unlisted | S3 | H4 | S9 / S9 | H4 / S9 | S6 | - | - | - | - |
+| commit | - | - | H4 / S9 | H4 / S9 | S6 | - | - | - | - |
+| branch | - | - | H4 / S9 | H4 / S9 | S6 | - | - | - | - |
+| none | - | - | H4 / H4 | H4 / H4 | H4 | - | - | - | - |
+
+**Checksum gone**
+
+| before \ now | same version | new version | registry | listed | unlisted | commit | branch | local | removed |
+|---|---|---|---|---|---|---|---|---|---|
+| registry | S3 | S5 | - | S5 / S5 | S6 | - | - | H10 / H10 | - |
+| listed | S3 | S5 | S5 / S5 | S5 / S5 | S6 | - | - | H10 / H10 | - |
+| unlisted | S3 | S5 | S5 / S5 | S5 / S5 | S6 | - | - | H10 / H10 | - |
+| commit | - | - | S5 / S5 | S5 / S5 | S6 | - | - | H10 / H10 | - |
+| branch | - | - | S5 / S5 | S5 / S5 | S6 | - | - | H10 / H10 | - |
+| none | - | - | S5 / S5 | S5 / S5 | S5 | - | - | - | - |
+
+**Checksum never**
+
+| before \ now | same version | new version | registry | listed | unlisted | commit | branch | local | removed |
+|---|---|---|---|---|---|---|---|---|---|
+| registry | O1 | O1 | - | O8 / S9 | S6 | - | - | O8 / H10 | - |
+| listed | O1 | O1 | O8 / S9 | O8 / S9 | S6 | - | - | O8 / H10 | - |
+| unlisted | O1 | O1 | S9 / S9 | O8 / S9 | S6 | - | - | O8 / H10 | - |
+| local | O1 | O1 | O8 / H12 | O8 / S9 | S6 | - | - | - | - |
+| none | - | - | O14 / O14 | O8 / H7 | H7 | - | - | O11 / O11 | - |
+
+1. The same place, with proof as good as before.
+2. The package is gone and nothing comes in.
+3. The same version lost its checksum or has a weaker one, which no update does.
+4. The new entry has only a weaker kind of checksum.
+5. There was a checksum, or the rest of the file has them, and this entry has none.
+6. A server that the project file does not name and that the package did not use.
+7. A new package from a place that nothing else in the file uses and the project file does not name.
+8. The project file names the new place; the report says which.
+9. Nothing in the project file asks for this move.
+10. The code now comes from a local path, where no checksum is kept.
+11. A local package of the project, whose code is part of the repository.
+12. A local package that now comes from the registry without the project file asking.
+13. The same commit in another repository on the same forge.
+14. A new package from the usual registry.
+
+What a format cannot tell:
+
+- npm, pnpm, Yarn, Poetry and pylock: a branch is not told apart from a commit.
+- Yarn 2 and later and Cargo keep no weaker kind of checksum.
+- Cargo: the address of a registry is not in the project file, so a move to a registry that the project file names for the package is a hint.
+- Composer: a package of the usual registry is a repository on a forge, so a move between such repositories that the project file does not name is a hint, and a new package from one is not told apart from a usual new package. A package of the usual registry always carries a commit. Servers and repositories are named for the whole project, so they count as named for a package when the change adds them.

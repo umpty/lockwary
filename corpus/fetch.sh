@@ -8,12 +8,13 @@ repo=$2
 lock=$3
 count=${4:-25}
 name=${repo//\//__}
+slug=${lock//\//_}
 mkdir -p "$directory"
 if [ ! -f "$directory/$name/HEAD" ]; then
   timeout 900 git clone -q --bare --filter=blob:none --no-tags "https://github.com/$repo.git" "$directory/$name" || { echo "clone failed: $repo"; exit 0; }
 fi
 cd "$directory/$name" || exit 0
-git log --first-parent --format=%H -n $((count + 1)) -- "$lock" > "$directory/$name.commits"
+git log --first-parent --format=%H -n $((count + 1)) -- "$lock" > "$directory/$name@$slug.commits"
 while read -r commit; do
   blob=$(git rev-parse -q --verify "$commit:$lock") || continue
   git cat-file -e "$blob" 2>/dev/null < /dev/null || echo "missing: $commit"
@@ -27,5 +28,5 @@ while read -r commit; do
       done
       ;;
   esac
-done < "$directory/$name.commits"
-echo "$repo: $(wc -l < "$directory/$name.commits") commits"
+done < "$directory/$name@$slug.commits"
+echo "$repo: $(wc -l < "$directory/$name@$slug.commits") commits"
