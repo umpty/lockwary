@@ -204,9 +204,9 @@ fn lock_files_that_share_little_are_not_compared() {
 #[test]
 fn a_server_that_never_had_checksums_in_the_base_is_excused() {
     let registry = tarball(NPM, "ms");
-    let bare = tarball(ELSEWHERE, "old");
+    let unhashed = tarball(ELSEWHERE, "old");
     let fresh = tarball(ELSEWHERE, "nw");
-    let base = [("ms", &*registry, Some('A')), ("old", &*bare, None)];
+    let base = [("ms", &*registry, Some('A')), ("old", &*unhashed, None)];
     let mut head = base.to_vec();
     head.push(("nw", &fresh, None));
     let out = run(
