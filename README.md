@@ -62,19 +62,19 @@ STRONG is a change that an ordinary update cannot explain, and gives exit code 1
 
 | Check | | Says |
 |---|---|---|
-| `checksum-changed` | STRONG | The same version, another checksum, another kind of checksum for some packages only, or a weaker one. Also two checksums for one version |
-| `checksum-removed` | STRONG | The checksum is gone, or a new version or package has none while the rest of the file has them. For Python also a file without its hash |
+| `checksum-changed` | STRONG | The same version, another checksum, another kind of checksum for some packages only, or a weaker one. Also two checksums for one version. LOOK when a new version or package has only a weaker kind |
+| `checksum-removed` | STRONG | The checksum or full commit is gone or, at the same version, only a weaker one is left. A new version or package without one while the rest of the file has them, from any server. For Python also a file without its hash |
 | `file-changed` | STRONG | Python: a file with the same name and another checksum |
-| `source-moved` | STRONG | Another host, feed, repository or index than the earlier state. LOOK for a local path, and for another owner of a repository when the version changed or the commit is the same |
+| `source-moved` | STRONG | Another host, feed, repository or index than the earlier state. LOOK for a local path, from a local path to the usual registry, for another owner of a repository when the version changed or the commit is the same, and for a Cargo registry that the project file names |
 | `source-moved-many` | LOOK | Three or more packages, at least four in five of those from one source, that moved to one other with every checksum the same: one line |
 | `insecure-source` | STRONG | Fetched over plain http, new or now |
 | `commit-changed` | STRONG | The same version from git, and another commit, when a tag or a full revision names it. LOOK when it is not known. Ordinary when the manifest changed to that revision in the same comparison |
 | `install-script` | STRONG | The same version, and now an install script. LOOK for a new package, or a new version that gains one |
 | `plugin` | STRONG | Composer: the same version, and now a plugin. LOOK for a new one |
-| `mismatch` | STRONG | An entry that contradicts itself: the address of a registry tarball names another package or version, the address of a Composer zip does not end in its own reference, the two halves of an npm version 2 file disagree, a Yarn checksum has another cache key than `__metadata` |
+| `mismatch` | STRONG | An entry that contradicts itself: the address of a registry tarball names another package or version, the address of a Composer zip from a forge does not carry its own reference, the two halves of an npm version 2 file disagree, a Yarn checksum has another cache key than `__metadata` |
 | `ambiguous` | STRONG | A doubled key, a YAML anchor, alias, tag or second document: a package manager takes one value and this program must not take the other |
 | `file-added` | LOOK | Python: a new file under an old version |
-| `new-host` | LOOK | New packages, or new Python files, from a host that nothing else in the file uses |
+| `new-host` | LOOK | New packages, or new Python files, from a host that nothing else in the file uses, or from a git repository that is new to it, and that the project file does not name |
 | `dependencies-changed` | LOOK | The same version, and now it needs a package that is new to the file |
 | `downgrade` | LOOK | A version older than every version that was there |
 | `unneeded` | LOOK | New packages that nothing asks for |
@@ -83,7 +83,9 @@ STRONG is a change that an ordinary update cannot explain, and gives exit code 1
 | `setting-changed` | LOOK | pnpm: `overrides`, `patchedDependencies` and other settings that change what is installed |
 | `accept-changed` | LOOK | The change edits the list of accepted findings |
 
-A source that moved is ordinary when the manifest beside the lock file changed what it asks for (`package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml`). Names with a login in an address never show it: `https://bob:secret@host/` is printed as `https://***@host/`.
+A source that moved is ordinary when the project file beside the lock file names the new place (`package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml`), or stops naming the old one and the package comes from the usual registry again. A changed range of versions explains a new version, never a new source. Every combination of old place, new place and checksum is in [docs/brief.md](docs/brief.md#where-a-package-comes-from). Names with a login in an address never show it: `https://bob:secret@host/` is printed as `https://***@host/`.
+
+A lock file that moved is compared with its old self when the two share at least a quarter of their packages, or git sees a rename. When it is not certain which file moved where, up to four candidates are compared and the exit code is 6 or higher.
 
 ### Lock files of other tools
 

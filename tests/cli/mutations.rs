@@ -1,4 +1,4 @@
-//! Seven checks of which a review broke the code without any test noticing.
+//! Checks that need a case of their own.
 
 use std::fmt::Write as _;
 

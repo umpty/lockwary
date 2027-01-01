@@ -245,7 +245,6 @@ fn apply_resolution(pkg: &mut Pkg, resolution: Option<&Value>) {
     }
     if field_text(resolution, "directory").is_some() {
         pkg.source = Source::local();
-        pkg.own = true;
     } else if field_text(resolution, "type") == Some("git") {
         if let Some(repo) = field_text(resolution, "repo").and_then(url::parse) {
             pkg.source = Source::git(&repo);

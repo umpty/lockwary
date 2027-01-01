@@ -10,13 +10,12 @@ import subprocess
 import sys
 
 binary, directory, repos, result = sys.argv[1:5]
-locks = dict(line.split() for line in open(repos) if line.strip())
-locks = {name.replace("/", "__"): lock for name, lock in locks.items()}
+entries = [line.split() for line in open(repos) if line.strip()]
 rows = []
-for path in sorted(glob.glob(os.path.join(directory, "*.commits"))):
-    name = os.path.basename(path)[: -len(".commits")]
-    lock = locks.get(name)
-    if lock is None:
+for repo, lock in entries:
+    name = repo.replace("/", "__")
+    path = os.path.join(directory, name + "@" + lock.replace("/", "_") + ".commits")
+    if not os.path.exists(path):
         continue
     commits = open(path).read().split()
     for newer, older in zip(commits, commits[1:]):

@@ -65,6 +65,7 @@ struct Earlier<'a> {
     places: BTreeSet<&'a str>,
     requires: BTreeSet<&'a str>,
     proven: bool,
+    strength: u8,
     any: bool,
 }
 
@@ -110,6 +111,7 @@ fn earlier<'a>(pkgs: &[&'a Pkg]) -> Earlier<'a> {
             out.inconsistent.insert(why);
         }
         out.proven |= pkg.hashed();
+        out.strength = out.strength.max(pkg.strength());
         out.places.insert(&pkg.place);
         out.requires.extend(pkg.requires.iter().map(String::as_str));
     }
@@ -146,9 +148,34 @@ pub(crate) fn compare(file: &str, base: &Lock, head: &Lock) -> Outcome {
         hashed_hosts: head
             .pkgs
             .iter()
-            .filter(|pkg| matches!(pkg.source.kind, Kind::Registry | Kind::Archive) && pkg.hashed())
+            .filter(|pkg| matches!(pkg.source.kind, Kind::Registry | Kind::Archive) && pkg.proven())
             .map(|pkg| crate::url::canonical_host(&pkg.source.host).to_owned())
             .collect(),
+        unhashed_hosts: base
+            .pkgs
+            .iter()
+            .filter(|pkg| {
+                matches!(pkg.source.kind, Kind::Registry | Kind::Archive)
+                    && !pkg.own
+                    && !pkg.hash_optional
+                    && !pkg.proven()
+            })
+            .map(|pkg| crate::url::canonical_host(&pkg.source.host).to_owned())
+            .collect(),
+        base_ids: base
+            .pkgs
+            .iter()
+            .filter(|pkg| !pkg.own)
+            .map(|pkg| pkg.source.id.clone())
+            .collect(),
+        named_specs: BTreeMap::new(),
+        replaced_specs: BTreeMap::new(),
+        strong_file: head.pkgs.iter().any(|pkg| !pkg.own && pkg.strength() == 2),
+        sources_all: head
+            .declared
+            .as_ref()
+            .and_then(|map| map.get(crate::manifest::SOURCES))
+            .map_or_else(String::new, |text| text.to_lowercase()),
         base_file_hosts: base
             .pkgs
             .iter()
@@ -255,6 +282,12 @@ struct Run<'a> {
     sources_new: String,
     expects_hashes: bool,
     hashed_hosts: BTreeSet<String>,
+    unhashed_hosts: BTreeSet<String>,
+    base_ids: BTreeSet<String>,
+    named_specs: BTreeMap<String, String>,
+    replaced_specs: BTreeMap<String, String>,
+    strong_file: bool,
+    sources_all: String,
     base_file_hosts: BTreeSet<String>,
     base_file_http: bool,
     base_http: bool,
@@ -285,6 +318,8 @@ impl<'a> Run<'a> {
                     && self.old_specs.len() < MAX_SPECS
                 {
                     self.old_specs.push(spec.to_lowercase());
+                    self.replaced_specs
+                        .insert(name.to_lowercase(), spec.to_lowercase());
                 }
                 self.explained.insert(name.clone());
                 for spec in [before.get(name), after.get(name)].into_iter().flatten() {
@@ -296,6 +331,8 @@ impl<'a> Run<'a> {
                     && self.new_specs.len() < MAX_SPECS
                 {
                     self.new_specs.push(spec.to_lowercase());
+                    self.named_specs
+                        .insert(name.to_lowercase(), spec.to_lowercase());
                 }
             }
         }
@@ -304,8 +341,13 @@ impl<'a> Run<'a> {
     fn new_host(&mut self, pkg: &'a Pkg, known: &BTreeSet<&str>) {
         if known.is_empty()
             || !matches!(pkg.source.kind, Kind::Registry | Kind::Archive | Kind::Git)
-            || known.contains(crate::url::canonical_host(&pkg.source.host))
+            || if pkg.source.kind == Kind::Git {
+                self.base_ids.contains(&pkg.source.id)
+            } else {
+                known.contains(crate::url::canonical_host(&pkg.source.host))
+            }
             || self.source_stands(pkg)
+            || self.index_named(pkg)
         {
             return;
         }
@@ -424,6 +466,7 @@ impl<'a> Run<'a> {
             );
         }
         self.fresh_source(now, false);
+        self.weaker(now, None);
     }
 
     /// Checks that apply to every package that is new, or new in this version:
@@ -447,7 +490,10 @@ impl<'a> Run<'a> {
                 || (earlier_proven
                     && self.expects_hashes
                     && !pkg.hash_optional
-                    && matches!(pkg.source.kind, Kind::Registry | Kind::Archive));
+                    && matches!(
+                        pkg.source.kind,
+                        Kind::Registry | Kind::Archive | Kind::Unrecorded
+                    ));
             let partly = !pkg.files.is_empty() && pkg.files.iter().any(|file| file.hash.is_none());
             if wants && (!pkg.proven() || partly) {
                 self.checksum_names.insert(pkg.name.clone());
@@ -468,20 +514,44 @@ impl<'a> Run<'a> {
         self.expects_hashes
             && !pkg.hash_optional
             && matches!(pkg.source.kind, Kind::Registry | Kind::Archive)
-            && self
-                .hashed_hosts
+            && !self.hashed_hosts.is_empty()
+            && !self
+                .unhashed_hosts
                 .contains(crate::url::canonical_host(&pkg.source.host))
+    }
+
+    /// The entry of this package changed and names an index or a registry
+    /// that stands in the project file, in a place that did not change.
+    fn index_named(&self, pkg: &Pkg) -> bool {
+        let marker = marker(&pkg.source);
+        !marker.is_empty()
+            && self.sources_all.contains(&marker)
+            && self.named_specs.get(&pkg.name).is_some_and(|spec| {
+                ["index", "registry", "source"]
+                    .iter()
+                    .any(|word| spec.contains(word))
+            })
+    }
+
+    /// The entry names a registry or index whose address is kept somewhere
+    /// else, as for Cargo.
+    fn registry_named_elsewhere(&self, pkg: &Pkg) -> bool {
+        self.named_specs
+            .get(&pkg.name)
+            .is_some_and(|spec| spec.contains("registry"))
+            && !self.sources_all.contains(&marker(&pkg.source))
     }
 
     /// The new source stands in the manifest: its address, repository or
     /// index. A changed range of versions says nothing about a server.
     fn source_stands(&self, pkg: &Pkg) -> bool {
         if pkg.source.kind == Kind::Local {
-            return self.new_specs.iter().any(|spec| {
-                ["path", "file:", "link:", "workspace", "portal:"]
-                    .iter()
-                    .any(|word| spec.contains(word))
-            });
+            let words = ["path", "file:", "link:", "workspace", "portal:"];
+            return self
+                .new_specs
+                .iter()
+                .chain(std::iter::once(&self.sources_new))
+                .any(|spec| words.iter().any(|word| spec.contains(word)));
         }
         let marker = marker(&pkg.source);
         !marker.is_empty()
@@ -492,7 +562,14 @@ impl<'a> Run<'a> {
     /// The manifest asked for the new source, or the old one stood in it and
     /// went away.
     fn source_asked(&self, pkg: &Pkg, earlier: &Earlier<'_>) -> bool {
-        if self.source_stands(pkg) {
+        if self.source_stands(pkg) || self.index_named(pkg) {
+            return true;
+        }
+        let usual = usual_source(pkg);
+        if !usual && !self.base_ids.contains(&pkg.source.id) {
+            return false;
+        }
+        if usual && self.entry_dropped(pkg, earlier) {
             return true;
         }
         earlier.recorded.iter().any(|old| {
@@ -504,6 +581,46 @@ impl<'a> Run<'a> {
                 && !(self.new_specs.iter().any(|spec| spec.contains(&marker))
                     || self.sources_new.contains(&marker))
         })
+    }
+
+    /// The entry of the project file for this name named a registry or a
+    /// local path that it does not name any more.
+    fn entry_dropped(&self, pkg: &Pkg, earlier: &Earlier<'_>) -> bool {
+        let name = crate::manifest::key(&pkg.name);
+        let Some(was) = self.replaced_specs.get(&name) else {
+            return false;
+        };
+        let now = self.named_specs.get(&name).map_or("", String::as_str);
+        let dropped = |words: &[&str]| {
+            words
+                .iter()
+                .any(|word| was.contains(word) && !now.contains(word))
+        };
+        earlier.recorded.iter().any(|old| match old.source.kind {
+            Kind::Registry => !usual_source(old) && dropped(&["registry", "index", "source"]),
+            Kind::Local => {
+                dropped(&["path", "file:", "link:", "workspace", "portal:"])
+                    || (self.sources_old.contains("path") && !self.sources_new.contains("path"))
+            }
+            _ => false,
+        })
+    }
+
+    /// A new entry with only a weaker kind of checksum than was there.
+    fn weaker(&mut self, now: &[&'a Pkg], earlier: Option<u8>) {
+        let pkg = now[0];
+        let best = now.iter().map(|pkg| pkg.strength()).max().unwrap_or(0);
+        let was_strong = earlier.map_or(self.strong_file, |strength| strength == 2);
+        if best == 1 && was_strong && pkg.source.kind != Kind::Local {
+            self.add(
+                Check::ChecksumChanged,
+                Severity::Look,
+                pkg,
+                "has only a weaker kind of checksum".into(),
+                "strong".into(),
+                "weaker".into(),
+            );
+        }
     }
 
     fn file_hosts(&mut self, pkg: &'a Pkg, files: &[&crate::model::FileHash]) {
@@ -528,7 +645,9 @@ impl<'a> Run<'a> {
         }
         for file in files {
             let host = crate::url::canonical_host(&file.host);
-            if !host.is_empty() && !self.base_file_hosts.contains(host) {
+            let asked = host == crate::url::canonical_host(&pkg.source.host)
+                && (self.source_stands(pkg) || self.index_named(pkg));
+            if !host.is_empty() && !self.base_file_hosts.contains(host) && !asked {
                 self.new_hosts.entry(host.to_owned()).or_default().push(pkg);
                 break;
             }
@@ -549,7 +668,8 @@ impl<'a> Run<'a> {
             return;
         }
         self.moved(now, same_name, true);
-        self.fresh_source(now, same_name.proven);
+        self.fresh_source(now, same_name.strength > 0);
+        self.weaker(now, Some(same_name.strength));
         if older_than_all(&pkg.version, &same_name.versions) {
             self.add(
                 Check::Downgrade,
@@ -617,7 +737,35 @@ impl<'a> Run<'a> {
             if !seen.insert(pkg.source.id.clone()) {
                 continue;
             }
+            if !self.source_asked(pkg, earlier) && self.registry_named_elsewhere(pkg) {
+                self.add(
+                    Check::SourceMoved,
+                    Severity::Look,
+                    pkg,
+                    format!(
+                        "now from {}, was {}; the project file names a registry for it, and its address is not there",
+                        pkg.source.describe(),
+                        from
+                    ),
+                    from.to_string(),
+                    pkg.source.describe(),
+                );
+                continue;
+            }
             if self.source_asked(pkg, earlier) {
+                if pkg.source.kind == Kind::Local && earlier.strength > 0 {
+                    self.add(
+                        Check::SourceMoved,
+                        Severity::Look,
+                        pkg,
+                        format!(
+                            "now from a local path, was {from}; the project file asks for it, and no checksum is kept there"
+                        ),
+                        from.to_string(),
+                        pkg.source.describe(),
+                    );
+                    continue;
+                }
                 self.explained_moves.push(format!(
                     "{} {} now from {}, was {} (the manifest asks for it)",
                     pkg.name,
@@ -642,7 +790,7 @@ impl<'a> Run<'a> {
                 to: pkg.source.describe(),
                 look: pkg.source.kind == Kind::Local
                     || owner_only
-                    || earlier.only_kind == Some(Kind::Local),
+                    || (earlier.only_kind == Some(Kind::Local) && usual_source(pkg)),
             });
         }
     }
@@ -765,6 +913,32 @@ impl<'a> Run<'a> {
                 );
             }
         }
+        let left = now.iter().map(|pkg| pkg.strength()).max().unwrap_or(0);
+        let fetched = now
+            .iter()
+            .all(|pkg| matches!(pkg.source.kind, Kind::Registry | Kind::Archive));
+        // Files that went away altogether are said with the files.
+        let files_gone = !before.files.is_empty() && now.iter().all(|pkg| pkg.files.is_empty());
+        if !reported
+            && !pkg.hash_optional
+            && fetched
+            && !files_gone
+            && before.strength == 2
+            && left < 2
+        {
+            let algorithm_change = !comparable && left > 0 && !before.first_by_algo.is_empty();
+            if !algorithm_change {
+                self.checksum_names.insert(pkg.name.clone());
+                self.add(
+                    Check::ChecksumRemoved,
+                    Severity::Strong,
+                    pkg,
+                    "same version, the strong checksum or full commit is gone".into(),
+                    "strong".into(),
+                    if left == 0 { "none" } else { "weaker" }.into(),
+                );
+            }
+        }
         let old_best = before
             .first_by_algo
             .values()
@@ -867,6 +1041,12 @@ impl<'a> Run<'a> {
             return;
         }
         if now.iter().all(|pkg| pkg.files.is_empty()) {
+            if now
+                .iter()
+                .all(|pkg| pkg.source.kind == Kind::Git && pkg.strength() == 2)
+            {
+                return;
+            }
             self.add(
                 Check::ChecksumRemoved,
                 Severity::Strong,
@@ -1352,6 +1532,19 @@ fn older_than_all(version: &str, versions: &BTreeSet<&str>) -> bool {
 }
 
 /// What of a source stands in a manifest that asks for it.
+/// The registry a format takes packages from when nothing else is said. For
+/// Composer that is the repository that carries the name of the package.
+fn usual_source(pkg: &Pkg) -> bool {
+    match pkg.source.kind {
+        Kind::Registry => matches!(
+            pkg.source.id.as_str(),
+            "registry.npmjs.org" | "pypi.org" | "crates.io"
+        ),
+        Kind::Archive => pkg.source.id == format!("github.com/{}", pkg.name),
+        _ => false,
+    }
+}
+
 fn marker(source: &crate::model::Source) -> String {
     match source.kind {
         Kind::Git | Kind::Archive => source

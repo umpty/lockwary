@@ -1019,7 +1019,8 @@ mod from_git_back_to_a_registry {
         repo.write("Cargo.lock", &lock(&git));
         repo.write("Cargo.toml", "[dependencies]\nsqlx = { git = \"https://github.com/transact-rs/sqlx\", rev = \"1111111\" }\n");
         repo.commit("base");
-        repo.write("Cargo.lock", &lock(registry));
+        let sum = format!("checksum = \"{}\"\n", hex('a', 64));
+        repo.write("Cargo.lock", &format!("{}{sum}", lock(registry)));
         repo.write("Cargo.toml", "[dependencies]\nsqlx = \"0.9\"\n");
         repo.commit("back to the registry");
         let out = repo.run(&["--json", "HEAD~1..HEAD"]);

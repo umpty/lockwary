@@ -22,6 +22,6 @@ runs the lint, tests and audit of CI. `make fmt` formats. A change is ready when
 docker run --rm --init --cpus 2 --memory 2g --pids-limit 1024 -v "$PWD":/src:ro rust:1.100-trixie sh -c 'cp -r /src /w && cd /w && cargo test --release --test cli -- --include-ignored scale'
 ```
 
-## Real updates
+## Corpus
 
-`corpus/fetch.sh` and `corpus/run.py` run the program over the history of public repositories. The lists are `corpus/repos.txt`, `corpus/repos-held-out.txt`, `corpus/repos-git.txt` and `corpus/repos-blind.txt` (the lock files of an independent review).
+`corpus/fetch.sh DIRECTORY OWNER/NAME LOCKFILE` and `corpus/run.py LOCKWARY DIRECTORY LIST RESULT` run the program over the history of public repositories. The lists are the files `corpus/repos*.txt`. A repository with two lock files in one list is fetched once for each.

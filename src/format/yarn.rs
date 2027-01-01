@@ -203,6 +203,12 @@ fn finish(lock: &mut Lock, entry: Option<Entry>) {
         let real = real_name(first, &pkg.name);
         pkg.inconsistent = tarball_names_another(&real, &pkg.version, resolved);
     }
+    let local = ["@file:", "@link:", "@portal:"]
+        .iter()
+        .any(|word| first.contains(word));
+    if local && entry.field("resolved").is_none() {
+        pkg.source = Source::local();
+    }
     if let Some(text) = entry.field("integrity") {
         pkg.hashes.extend(sri(text));
     }
@@ -318,7 +324,15 @@ fn apply_locator(pkg: &mut Pkg, locator: &str) {
         }
         "workspace" | "portal" | "link" | "file" | "exec" => pkg.source = Source::local(),
         _ => {
-            let (source, commit) = npm_source(&percent_decoded(locator));
+            let address = percent_decoded(locator);
+            if let Some((repository, commit)) = address.split_once("#commit=")
+                && let Some(found) = url::parse(repository)
+            {
+                pkg.source = Source::git(&found);
+                pkg.commit = Some(commit.split('&').next().unwrap_or(commit).to_owned());
+                return;
+            }
+            let (source, commit) = npm_source(&address);
             pkg.source = source;
             pkg.commit = commit;
         }
