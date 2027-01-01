@@ -200,3 +200,18 @@ fn lock_files_that_share_little_are_not_compared() {
     assert_eq!(out.code, 0, "{}", out.out);
     assert!(!out.out.contains("STRONG "), "{}", out.out);
 }
+
+#[test]
+fn a_server_that_never_had_checksums_in_the_base_is_excused() {
+    let registry = tarball(NPM, "ms");
+    let bare = tarball(ELSEWHERE, "old");
+    let fresh = tarball(ELSEWHERE, "nw");
+    let base = [("ms", &*registry, Some('A')), ("old", &*bare, None)];
+    let mut head = base.to_vec();
+    head.push(("nw", &fresh, None));
+    let out = run(
+        &[("package-lock.json", &npm(&base))],
+        &[("package-lock.json", &npm(&head))],
+    );
+    assert_eq!(out.code, 0, "{}", out.out);
+}
